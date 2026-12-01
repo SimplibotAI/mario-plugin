@@ -41,7 +41,7 @@ INSTALL = re.compile(r"\b(npm (i|install|add)|pnpm (add|install)|yarn add|bun ad
 DEPLOY = re.compile(r"(vercel( deploy)?( --?\w[\w-]*(=\S+)?)*$|vercel( deploy)? --prod|netlify deploy|eas (update|submit|build)|firebase deploy|"
                     r"fly deploy|flyctl deploy|wrangler (deploy|publish)|gcloud .*deploy|railway up|"
                     r"supabase (functions )?deploy|docker push|fastlane \S*( \S+)? ?\w*(release|deploy|beta|upload|submit|testflight|production|store)\w*|npm publish|serverless deploy|sls deploy|"
-                    r"cdk deploy|amplify publish|git push heroku|coolify)(\s|$)")
+                    r"cdk deploy|amplify publish|git push heroku|coolify deploy)(\s|$)")
 PUSH = re.compile(r"git(\s+-C\s+\S+)?\s+push(\s|$)")
 TRIAL = re.compile(r"(?i)(--profile|--channel|--environment|--env)[= ](preview|development|dev|staging|test)\b")
 CLUE = re.compile(r"^- `([^`]+)`")
@@ -163,9 +163,10 @@ def changed(ev: dict):
         return
     state_path = CACHE / f"session-{ev.get('session_id', 'none')}.json"
     state = load(state_path)
-    if state.get("root") != str(root):
-        state = {"root": str(root), "known": []}
     now = clues(root)
+    if state.get("root") != str(root):  # the session hook did not run here: what is missing now is not news
+        save(state_path, {"root": str(root), "known": sorted(now)})
+        return
     new = sorted(now - set(state["known"]) - set(state.get("told", [])))
     if not new:
         return
