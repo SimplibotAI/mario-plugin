@@ -1,0 +1,17 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "mario",
+  "description": "Mario, the security watch for the tools your project depends on",
+  "owner": {
+    "name": "Simplibot",
+    "url": "https://mario.simplibot.fr"
+  },
+  "plugins": [
+    {
+      "name": "mario",
+      "description": "Connects your project to Mario, keeps its list of tools up to date while you work, and tells you about open security alerts when a session starts",
+      "source": "./mario",
+      "category": "security"
+    }
+  ]
+}

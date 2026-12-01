@@ -1,0 +1,29 @@
+{
+  "description": "Mario: open alerts at the start of a session, a reminder when a dependency changes, the sync before a deploy started by the AI. No AI, never blocks.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear",
+        "hooks": [
+          {"type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/mario_hook.py\" session", "timeout": 60}
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit|Bash",
+        "hooks": [
+          {"type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/mario_hook.py\" changed", "timeout": 30}
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {"type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/mario_hook.py\" ship", "timeout": 30}
+        ]
+      }
+    ]
+  }
+}

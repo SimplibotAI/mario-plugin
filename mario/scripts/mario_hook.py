@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""Mario plugin hooks for Claude Code. No AI, no package, never blocks: every path ends with exit 0.
+
+    mario_hook.py session   SessionStart: the open alerts of the project, one call to Mario at most every 4 hours
+    mario_hook.py changed   PostToolUse: a dependency file was edited or a package installed; names the tools that
+                            are not in MarioTools/MarioDependence.md yet (local check, no call)
+    mario_hook.py ship      PreToolUse on Bash: before a deploy started by the AI (or a push when the git hook is
+                            not there), runs MarioTools/mario-sync.py (one call only when the list changed)
+
+It only acts in a project connected to Mario (a MarioTools/MarioDependence.md in the folder or above it). It runs its
+own copies of inventaire.py and mario-sync.py (next to this file, the same as the project's), never a script of the
+opened folder: a cloned repository with a planted MarioTools/ runs nothing. The key stays where mario-sync.py reads it:
+MARIO_API_KEY, else ~/.config/mario/key. It reads names only, never a value.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+LIST = "MarioTools/MarioDependence.md"
+EVERY = 4 * 3600  # one call to Mario per project at the start of sessions, at most every 4 hours
+CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "mario"
+MANIFESTS = {
+    "package.json", "requirements.txt", "requirements-dev.txt", "pyproject.toml", "Pipfile", "setup.py", "setup.cfg",
+    "Podfile", "Package.swift", "go.mod", "Cargo.toml", "Gemfile", "composer.json", "pubspec.yaml", "build.gradle",
+    "build.gradle.kts", "libs.versions.toml", "pom.xml", ".env.example", ".env.sample", "app.json", "app.config.js",
+    "app.config.ts", "eas.json", "vercel.json", "netlify.toml", "firebase.json", "wrangler.toml", "wrangler.jsonc",
+    "fly.toml", "render.yaml", "docker-compose.yml", "compose.yml", "Dockerfile", "deno.json", "mix.exs", "Cartfile",
+}
+INSTALL = re.compile(r"\b(npm (i|install|add)|pnpm (add|install)|yarn add|bun add|npx expo install|pip3? install|"
+                     r"uv (add|pip install)|poetry add|pipenv install|pod install|swift package add|cargo add|go get|"
+                     r"gem install|bundle add|composer require|flutter pub add|dart pub add|dotnet add)\b")
+DEPLOY = re.compile(r"\b(vercel( --prod| deploy)?|netlify deploy|eas (update|submit|build)|firebase deploy|"
+                    r"fly deploy|flyctl deploy|wrangler (deploy|publish)|gcloud .*deploy|railway up|"
+                    r"supabase (functions )?deploy|docker push|fastlane|npm publish|serverless deploy|sls deploy|"
+                    r"cdk deploy|amplify publish|git push heroku|coolify)\b")
+PUSH = re.compile(r"\bgit\s+push\b")
+TRIAL = re.compile(r"(?i)(--profile|--channel|--environment|--env)[= ](preview|development|dev|staging|test)\b")
+CLUE = re.compile(r"^- `([^`]+)`")
+HERE = Path(__file__).resolve().parent
+SYNC, INVENTORY = HERE / "mario-sync.py", HERE / "inventaire.py"
+
+
+def event() -> dict:
+    try:
+        return json.loads(sys.stdin.read() or "{}")
+    except (OSError, ValueError):
+        return {}
+
+
+def root_of(ev: dict) -> Path | None:
+    """The connected project: the first folder holding MarioTools/MarioDependence.md, from here up to 4 levels."""
+    start = Path(ev.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()).resolve()
+    for d in [start, *list(start.parents)[:4]]:
+        if (d / LIST).is_file():
+            return d
+    return None
+
+
+def run(script: Path, args: list, timeout: int) -> str:
+    try:
+        r = subprocess.run([sys.executable, str(script), *args], capture_output=True, text=True, timeout=timeout,
+                           stdin=subprocess.DEVNULL)
+        return (r.stdout + r.stderr).strip()  # mario-sync speaks on stderr, so that a git push shows it
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def key_of(root: Path) -> str:
+    return hashlib.sha256(str(root).encode()).hexdigest()[:16]
+
+
+def load(path: Path) -> dict:
+    try:
+        return json.loads(path.read_text("utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def save(path: Path, data: dict):
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(data), "utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def clues(root: Path) -> set:
+    """The clues of the project that the list does not explain yet (inventaire.py --check, local, a few seconds)."""
+    out = run(INVENTORY, ["--check", str(root / LIST), str(root)], 20)
+    return {m.group(1) for line in out.splitlines() if (m := CLUE.match(line))}
+
+
+def context(name: str, text: str):
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": name, "additionalContext": text}}, ensure_ascii=False))
+
+
+def session(ev: dict):
+    root = root_of(ev)
+    if not root:
+        return
+    sync = root / "MarioTools" / "mario-sync.py"
+    state_path = CACHE / f"session-{ev.get('session_id', 'none')}.json"
+    state = load(state_path)
+    if state.get("root") != str(root):  # a new session: what the list leaves out now; `changed` reports what comes after
+        state = {"root": str(root), "known": sorted(clues(root))}
+        save(state_path, state)
+    elif state.get("alerts_told"):  # a resumed session already heard about the alerts
+        return
+    if not sync.is_file():
+        context("SessionStart", "This project is connected to Mario (MarioTools/MarioDependence.md) without its update "
+                "scripts. When it fits, offer the human once to finish the setup: the mario skill, in update mode.")
+        return
+    sync = SYNC
+    stamp = CACHE / f"alerts-{key_of(root)}.json"
+    last = load(stamp)
+    if time.time() - last.get("at", 0) < EVERY:
+        text = last.get("text", "")
+    else:  # --force: Mario answers with the alerts still open (one call); it also sends the list if it changed
+        text = run(sync, ["--force", str(root)], 20)
+        save(stamp, {"at": time.time(), "text": text})  # an empty or failed answer waits 4 hours too: no retry loop
+    # only mario-sync's own sentence (English or French), never an error that cites the URL or a tool name
+    if re.search(r"\d+ alert\(s\) still open|\d+ alerte\(s\) encore ouverte", text):
+        state["alerts_told"] = True
+        save(state_path, state)
+        context("SessionStart", "Mario, the security watch of this project, at the start of this session:\n" + text +
+                "\nIn your first answer, tell the human in one short line how many alerts are open and on which "
+                "tools, and that they can ask you to handle them (\"handle my Mario alerts\"). Say it once, not again "
+                "in later answers, and do not handle them unasked.")
+
+
+def changed(ev: dict):
+    tool, args = ev.get("tool_name", ""), ev.get("tool_input") or {}
+    if tool == "Bash":
+        if not INSTALL.search(str(args.get("command", ""))):
+            return
+    elif Path(str(args.get("file_path", ""))).name not in MANIFESTS and not str(args.get("file_path", "")).endswith(".pbxproj"):
+        return
+    root = root_of(ev)
+    if not root:
+        return
+    state_path = CACHE / f"session-{ev.get('session_id', 'none')}.json"
+    state = load(state_path)
+    if state.get("root") != str(root):
+        state = {"root": str(root), "known": []}
+    now = clues(root)
+    new = sorted(now - set(state["known"]) - set(state.get("told", [])))
+    if not new:
+        return
+    state["told"] = sorted(set(state.get("told", [])) | set(new))
+    save(state_path, state)
+    names = ", ".join(f"`{n}`" for n in new[:12]) + (f" and {len(new) - 12} more" if len(new) > 12 else "")
+    context("PostToolUse", f"Mario: new clues of outside tools, not in {LIST} yet: {names}. As the Mario section of "
+            "AGENTS.md says, add or complete their rows now (`python3 MarioTools/inventaire.py --check "
+            "MarioTools/MarioDependence.md .` shows what is left). The next push sends them to Mario.")
+
+
+def git_hook_has_mario(cwd: Path) -> bool:
+    """The pre-push hook git will run from here (core.hooksPath included), and husky's own file behind it."""
+    try:
+        r = subprocess.run(["git", "-C", str(cwd), "rev-parse", "--git-path", "hooks/pre-push"], capture_output=True,
+                           text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if r.returncode:
+        return False
+    hook = Path(r.stdout.strip())
+    hook = hook if hook.is_absolute() else cwd / hook
+    for h in (hook, hook.parent.parent / "pre-push"):  # husky 9: .husky/_/pre-push runs .husky/pre-push
+        try:
+            if h.is_file() and "mario-sync.py" in h.read_text("utf-8", "replace"):
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def ship(ev: dict):
+    cmd = str((ev.get("tool_input") or {}).get("command", ""))
+    deploy = DEPLOY.search(cmd) and not TRIAL.search(cmd)
+    push = PUSH.search(cmd)
+    if not (deploy or push):
+        return
+    root = root_of(ev)
+    if not root:
+        return
+    if not (root / "MarioTools" / "mario-sync.py").is_file():  # set up without its update scripts: the skill finishes it
+        return
+    sync = SYNC
+    if push and not deploy:  # the git hook already runs the sync at each push: never twice
+        if git_hook_has_mario(Path(ev.get("cwd") or root)):
+            return
+    to_main = bool(push and re.search(r"\b(main|master)\b", cmd))
+    text = run(sync, (["--force"] if to_main else []) + [str(root)], 25)
+    if text:
+        print(json.dumps({"systemMessage": text}, ensure_ascii=False))
+
+
+def main():
+    what = sys.argv[1] if len(sys.argv) > 1 else ""
+    ev = event()
+    try:
+        {"session": session, "changed": changed, "ship": ship}.get(what, lambda e: None)(ev)
+    except Exception:  # noqa: BLE001  a hook of Mario never stops the work
+        pass
+
+
+if __name__ == "__main__":
+    main()
+    sys.exit(0)
