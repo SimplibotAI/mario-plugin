@@ -36,11 +36,11 @@ MANIFESTS = {
 INSTALL = re.compile(r"\b(npm (i|install|add)|pnpm (add|install)|yarn add|bun add|npx expo install|pip3? install|"
                      r"uv (add|pip install)|poetry add|pipenv install|pod install|swift package add|cargo add|go get|"
                      r"gem install|bundle add|composer require|flutter pub add|dart pub add|dotnet add)\b")
-DEPLOY = re.compile(r"\b(vercel( --prod| deploy)?|netlify deploy|eas (update|submit|build)|firebase deploy|"
+DEPLOY = re.compile(r"(vercel( --prod| deploy)?|netlify deploy|eas (update|submit|build)|firebase deploy|"
                     r"fly deploy|flyctl deploy|wrangler (deploy|publish)|gcloud .*deploy|railway up|"
                     r"supabase (functions )?deploy|docker push|fastlane|npm publish|serverless deploy|sls deploy|"
-                    r"cdk deploy|amplify publish|git push heroku|coolify)\b")
-PUSH = re.compile(r"\bgit\s+push\b")
+                    r"cdk deploy|amplify publish|git push heroku|coolify)(\s|$)")
+PUSH = re.compile(r"git(\s+-C\s+\S+)?\s+push(\s|$)")
 TRIAL = re.compile(r"(?i)(--profile|--channel|--environment|--env)[= ](preview|development|dev|staging|test)\b")
 CLUE = re.compile(r"^- `([^`]+)`")
 HERE = Path(__file__).resolve().parent
@@ -183,10 +183,22 @@ def git_hook_has_mario(cwd: Path) -> bool:
     return False
 
 
+LEAD = re.compile(r"^\s*(\(\s*)?((\w+=\S*|sudo|env|time|exec|npx|bunx|pnpm( dlx| exec)?|yarn( dlx)?|cd \S+ *(&&|;))\s+)*")
+
+
+def starts(pattern: re.Pattern, cmd: str) -> bool:
+    """The command itself, at the head of one step of the line: not `cat vercel.json`, not a commit message."""
+    for step in re.split(r"&&|\|\||;|\||\n", cmd):
+        head = LEAD.sub("", step, count=1)
+        if pattern.match(head):
+            return True
+    return False
+
+
 def ship(ev: dict):
     cmd = str((ev.get("tool_input") or {}).get("command", ""))
-    deploy = DEPLOY.search(cmd) and not TRIAL.search(cmd)
-    push = PUSH.search(cmd)
+    deploy = starts(DEPLOY, cmd) and not TRIAL.search(cmd)
+    push = starts(PUSH, cmd)
     if not (deploy or push):
         return
     root = root_of(ev)
