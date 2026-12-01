@@ -121,7 +121,7 @@ def session(ev: dict):
         return
     tidy()
     sync = root / "MarioTools" / "mario-sync.py"
-    state_path = CACHE / f"session-{ev.get('session_id', 'none')}.json"
+    state_path = CACHE / f"session-{re.sub(r'[^\w-]', '_', str(ev.get('session_id', 'none')))}.json"
     state = load(state_path)
     if state.get("root") != str(root):  # a new session: what the list leaves out now; `changed` reports what comes after
         state = {"root": str(root), "known": sorted(clues(root))}
@@ -172,7 +172,7 @@ def changed(ev: dict):
     root = root_of(ev)
     if not root:
         return
-    state_path = CACHE / f"session-{ev.get('session_id', 'none')}.json"
+    state_path = CACHE / f"session-{re.sub(r'[^\w-]', '_', str(ev.get('session_id', 'none')))}.json"
     state = load(state_path)
     now = clues(root)
     if state.get("root") != str(root):  # the session hook did not run here: what is missing now is not news
@@ -236,7 +236,7 @@ def ship(ev: dict):
     if push and not deploy:  # the git hook already runs the sync at each push: never twice
         if git_hook_has_mario(Path(ev.get("cwd") or root)):
             return
-    to_main = bool(push and any(PUSH.match(LEAD.sub("", step, count=1)) and re.search(r"\b(main|master)\b", step)
+    to_main = bool(push and any(PUSH.match(LEAD.sub("", step, count=1)) and re.search(r"(\s|:|refs/heads/)(main|master)(\s|$)", step)
                                 for step in re.split(r"&&|\|\||;|\||\n", cmd)))
     text = run(sync, (["--force"] if to_main else []) + [str(root)], 25)
     if text:
