@@ -105,10 +105,21 @@ def context(name: str, text: str):
     print(json.dumps({"hookSpecificOutput": {"hookEventName": name, "additionalContext": text}}, ensure_ascii=False))
 
 
+def tidy():
+    """Session files older than 30 days go: the cache stays a few kilobytes."""
+    try:
+        for f in CACHE.glob("session-*.json"):
+            if time.time() - f.stat().st_mtime > 30 * 86400:
+                f.unlink()
+    except OSError:
+        pass
+
+
 def session(ev: dict):
     root = root_of(ev)
     if not root:
         return
+    tidy()
     sync = root / "MarioTools" / "mario-sync.py"
     state_path = CACHE / f"session-{ev.get('session_id', 'none')}.json"
     state = load(state_path)
