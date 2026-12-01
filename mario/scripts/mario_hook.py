@@ -25,6 +25,8 @@ from pathlib import Path
 
 LIST = "MarioTools/MarioDependence.md"
 EVERY = 4 * 3600  # one call to Mario per project at the start of sessions, at most every 4 hours
+REMIND = 24 * 3600  # the same open alerts are told at most once a day per project; a new alert, at once
+OPEN = re.compile(r"\d+ alert\(s\) still open|\d+ alerte\(s\) encore ouverte")
 CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "mario"
 MANIFESTS = {
     "package.json", "requirements.txt", "requirements-dev.txt", "pyproject.toml", "Pipfile", "setup.py", "setup.cfg",
@@ -36,9 +38,9 @@ MANIFESTS = {
 INSTALL = re.compile(r"\b(npm (i|install|add)|pnpm (add|install)|yarn add|bun add|npx expo install|pip3? install|"
                      r"uv (add|pip install)|poetry add|pipenv install|pod install|swift package add|cargo add|go get|"
                      r"gem install|bundle add|composer require|flutter pub add|dart pub add|dotnet add)\b")
-DEPLOY = re.compile(r"(vercel( --prod| deploy)?|netlify deploy|eas (update|submit|build)|firebase deploy|"
+DEPLOY = re.compile(r"(vercel( deploy)?( --?\w[\w-]*(=\S+)?)*$|vercel( deploy)? --prod|netlify deploy|eas (update|submit|build)|firebase deploy|"
                     r"fly deploy|flyctl deploy|wrangler (deploy|publish)|gcloud .*deploy|railway up|"
-                    r"supabase (functions )?deploy|docker push|fastlane|npm publish|serverless deploy|sls deploy|"
+                    r"supabase (functions )?deploy|docker push|fastlane \S*( \S+)? ?\w*(release|deploy|beta|upload|submit|testflight|production|store)\w*|npm publish|serverless deploy|sls deploy|"
                     r"cdk deploy|amplify publish|git push heroku|coolify)(\s|$)")
 PUSH = re.compile(r"git(\s+-C\s+\S+)?\s+push(\s|$)")
 TRIAL = re.compile(r"(?i)(--profile|--channel|--environment|--env)[= ](preview|development|dev|staging|test)\b")
@@ -115,26 +117,38 @@ def session(ev: dict):
         save(state_path, state)
     elif state.get("alerts_told"):  # a resumed session already heard about the alerts
         return
+    stamp = CACHE / f"alerts-{key_of(root)}.json"
+    last = load(stamp)
     if not sync.is_file():
+        if time.time() - last.get("setup_told", 0) < REMIND:
+            return
+        save(stamp, {**last, "setup_told": time.time()})
         context("SessionStart", "This project is connected to Mario (MarioTools/MarioDependence.md) without its update "
                 "scripts. When it fits, offer the human once to finish the setup: the mario skill, in update mode.")
         return
     sync = SYNC
-    stamp = CACHE / f"alerts-{key_of(root)}.json"
-    last = load(stamp)
     if time.time() - last.get("at", 0) < EVERY:
         text = last.get("text", "")
     else:  # --force: Mario answers with the alerts still open (one call); it also sends the list if it changed
         text = run(sync, ["--force", str(root)], 20)
-        save(stamp, {"at": time.time(), "text": text})  # an empty or failed answer waits 4 hours too: no retry loop
+        last = {**last, "at": time.time(), "text": text}  # an empty or failed answer waits 4 hours too: no retry loop
+        save(stamp, last)
     # only mario-sync's own sentence (English or French), never an error that cites the URL or a tool name
-    if re.search(r"\d+ alert\(s\) still open|\d+ alerte\(s\) encore ouverte", text):
-        state["alerts_told"] = True
-        save(state_path, state)
-        context("SessionStart", "Mario, the security watch of this project, at the start of this session:\n" + text +
-                "\nIn your first answer, tell the human in one short line how many alerts are open and on which "
-                "tools, and that they can ask you to handle them (\"handle my Mario alerts\"). Say it once, not again "
-                "in later answers, and do not handle them unasked.")
+    lines = text.splitlines()
+    first = next((i for i, line in enumerate(lines) if OPEN.search(line)), None)
+    if first is None:
+        return
+    alerts = "\n".join([re.sub(r"\.\s.*", ".", lines[first].removeprefix("Mario: "))] +  # without "ask your AI"
+                       [line for line in lines[first + 1:] if line.startswith("  - ")])
+    told = hashlib.sha256(alerts.encode()).hexdigest()[:16]
+    if last.get("told") == told and time.time() - last.get("told_at", 0) < REMIND:
+        return  # the same alerts were told today, in another session: no noise, no tokens
+    save(stamp, {**last, "told": told, "told_at": time.time()})
+    state["alerts_told"] = True
+    save(state_path, state)
+    context("SessionStart", "Mario (security watch of this project): " + alerts + "\nEnd your first answer with one "
+            "short line: these alerts and that the human can say \"handle my Mario alerts\". Only once; do not "
+            "handle them unasked.")
 
 
 def changed(ev: dict):
@@ -210,7 +224,8 @@ def ship(ev: dict):
     if push and not deploy:  # the git hook already runs the sync at each push: never twice
         if git_hook_has_mario(Path(ev.get("cwd") or root)):
             return
-    to_main = bool(push and re.search(r"\b(main|master)\b", cmd))
+    to_main = bool(push and any(PUSH.match(LEAD.sub("", step, count=1)) and re.search(r"\b(main|master)\b", step)
+                                for step in re.split(r"&&|\|\||;|\||\n", cmd)))
     text = run(sync, (["--force"] if to_main else []) + [str(root)], 25)
     if text:
         print(json.dumps({"systemMessage": text}, ensure_ascii=False))

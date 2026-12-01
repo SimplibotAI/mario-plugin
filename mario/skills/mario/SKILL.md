@@ -1,6 +1,6 @@
 ---
 name: mario
-description: Connects a project to Mario, the security watch for the tools it depends on. Lists every outside tool of the project (online services, platforms, packages), writes them in MarioTools/MarioDependence.md, creates the project in the human's Mario account and links each tool, then checks each alert against the project, fixes what the human agrees to, and ticks the alert sheets in Mario. Use it when someone says "check my project with Mario", "vérifie mon projet avec Mario", "connect my project to Mario", "did one of my tools get hacked", "handle my Mario alerts", or pastes a mario.simplibot.fr link or a Mario alert sheet.
+description: Mario, the security watch of the outside tools of a project (services, SDKs, hosts). Connects the project, lists its tools, checks Mario alerts against the code and fixes them. Use for "check my project with Mario", "vérifie mon projet avec Mario", "handle my Mario alerts", "did one of my tools get hacked", or a mario.simplibot.fr link.
 ---
 
 # Mario
