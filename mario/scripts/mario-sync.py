@@ -35,6 +35,8 @@ sys.path.insert(0, str(HERE))
 LIST = "MarioDependence.md"
 STATE = ".mario-sync.json"  # the fingerprint of the last list sent: names only, safe to commit or to ignore
 LOCK = ".mario-sync.lock"
+# the projects whose own copy of this script ran on this computer, one path per line: the plugin sends nothing for others
+PROJECTS = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "mario" / "projects"
 URL = (os.environ.get("MARIO_URL") or "https://mario.simplibot.fr").rstrip("/")
 TIMEOUT = 10
 DAYS = 90  # the alerts of the last 90 days: a tool just added comes with the flaws already known
@@ -98,6 +100,19 @@ def root_of(arg: str | None) -> Path:
     if HERE.name == "MarioTools":
         return HERE.parent
     return Path.cwd()
+
+
+def remember(root: Path):
+    """The project's own copy runs (never the plugin's): this computer's user works on it."""
+    if HERE.name != "MarioTools" or HERE.parent != root:
+        return
+    try:
+        if str(root) not in (PROJECTS.read_text("utf-8").splitlines() if PROJECTS.is_file() else []):
+            PROJECTS.parent.mkdir(parents=True, exist_ok=True)
+            with open(PROJECTS, "a", encoding="utf-8") as f:
+                f.write(f"{root}\n")
+    except (OSError, ValueError):
+        pass
 
 
 def to_main(stdin_text: str) -> bool:
@@ -282,6 +297,7 @@ def main():
     lock = root / "MarioTools" / LOCK
     if not (root / "MarioTools" / LIST).is_file():
         return
+    remember(root)
     try:  # one run at a time; a lock older than two minutes is a run that died
         if lock.exists() and time.time() - lock.stat().st_mtime > 120:
             lock.unlink(missing_ok=True)

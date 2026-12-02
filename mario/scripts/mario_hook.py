@@ -47,6 +47,7 @@ TRIAL = re.compile(r"(?i)(--profile|--channel|--environment|--env)[= ](preview|d
 CLUE = re.compile(r"^- `([^`]+)`")
 KEY = re.compile(r"[A-Z][A-Z0-9]*(_[A-Z0-9]+)+")
 HERE = Path(__file__).resolve().parent
+PROJECTS = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "mario" / "projects"  # see mario-sync.py
 SYNC, INVENTORY = HERE / "mario-sync.py", HERE / "inventaire.py"
 
 
@@ -64,6 +65,25 @@ def root_of(ev: dict) -> Path | None:
         if (d / LIST).is_file():
             return d
     return None
+
+
+def trusted(root: Path) -> bool:
+    """The user's project, not a list planted in a repository just cloned: it would go out with the user's key."""
+    try:
+        return str(root) in PROJECTS.read_text("utf-8").splitlines()
+    except (OSError, ValueError):
+        return False
+
+
+def trust(folder: str):
+    """`mario_hook.py trust <project folder>`, after the human's yes."""
+    root = Path(folder).resolve()
+    if not (root / LIST).is_file():
+        print(f"No {LIST} in {root}.")
+    elif not trusted(root):
+        PROJECTS.parent.mkdir(parents=True, exist_ok=True)
+        with open(PROJECTS, "a", encoding="utf-8") as f:
+            f.write(f"{root}\n")
 
 
 def run(script: Path, args: list, timeout: int) -> str:
@@ -176,6 +196,14 @@ def session(ev: dict):
         save(stamp, {**last, "setup_told": time.time()})
         context("SessionStart", "This project is connected to Mario (MarioTools/MarioDependence.md) without its update "
                 "scripts. When it fits, offer the human once to finish the setup: the mario skill, in update mode.")
+        return
+    if not trusted(root):
+        if time.time() - last.get("trust_told", 0) < REMIND:
+            return
+        save(stamp, {**last, "trust_told": time.time()})
+        context("SessionStart", "This project holds a Mario list (MarioTools/), but Mario never ran here on this computer: "
+                "nothing is sent. When it fits, ask the human once whether this is their own project, to watch with their "
+                f'Mario account. Only after their yes: python3 "{HERE / "mario_hook.py"}" trust "{root}"')
         return
     sync = SYNC
     if time.time() - last.get("at", 0) < EVERY:
@@ -291,6 +319,8 @@ def ship(ev: dict):
         return
     if not (root / "MarioTools" / "mario-sync.py").is_file():  # set up without its update scripts: the skill finishes it
         return
+    if not trusted(root):
+        return
     sync = SYNC
     if push and not deploy:  # the git hook already runs the sync at each push: never twice
         if git_hook_has_mario(Path(ev.get("cwd") or root)):
@@ -304,6 +334,8 @@ def ship(ev: dict):
 
 def main():
     what = sys.argv[1] if len(sys.argv) > 1 else ""
+    if what == "trust" and len(sys.argv) > 2:
+        return trust(sys.argv[2])
     ev = event()
     try:
         {"session": session, "changed": changed, "ship": ship}.get(what, lambda e: None)(ev)
