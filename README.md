@@ -3,7 +3,7 @@
 Your project depends on outside tools: payment services, databases, hosts, packages. When one of them has a security
 problem, you need to know. Mario watches them for you, and this plugin brings its alerts into the AI you code with.
 
-It works with **Claude Code**, **OpenCode** (versions 1 and 2) and **Antigravity** (Google's coding tool, the `agy` command).
+It works with **Claude Code**, **OpenCode** (versions 1 and 2) and **Antigravity** (Google's coding tool, the `agy` command) and **GitHub Copilot CLI** (the `copilot` command).
 
 ## Before you start
 
@@ -37,6 +37,13 @@ opencode plugin add 'github:SimplibotAI/mario-plugin#main::path:mario'
 agy plugin install /path/to/mario-plugin/mario
 ```
 
+GitHub Copilot CLI, from a copy of this repository (keep the folder, Copilot reads the plugin from it):
+
+```bash
+copilot plugin marketplace add /path/to/mario-plugin
+copilot plugin install mario@mario
+```
+
 Then ask your AI: **"Check my project with Mario"**. It lists the tools of your project, shows you the list, and asks for
 your OK before it sends anything. Until you do this, the plugin stays silent.
 
@@ -66,6 +73,6 @@ To fix an alert, ask: **"Handle my Mario alerts"**. Your AI does not start fixin
 ## Remove it
 
 Claude Code: `/plugin uninstall mario@mario`. OpenCode 2: `opencode plugin remove
-'github:SimplibotAI/mario-plugin#main::path:mario'`. OpenCode 1: delete the line you added. Antigravity: `agy plugin uninstall mario`.
+'github:SimplibotAI/mario-plugin#main::path:mario'`. OpenCode 1: delete the line you added. Antigravity: `agy plugin uninstall mario`. GitHub Copilot CLI: `copilot plugin uninstall mario`.
 
 More: https://mario.simplibot.fr
