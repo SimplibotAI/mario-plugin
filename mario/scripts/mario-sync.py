@@ -4,6 +4,11 @@
     python3 MarioTools/mario-sync.py [project folder]
     python3 MarioTools/mario-sync.py --pre-push [project folder]   (a git pre-push hook: reads git's refs on stdin)
     python3 MarioTools/mario-sync.py --force [project folder]      (sends even when nothing changed)
+    python3 MarioTools/mario-sync.py --mine [project folder]       (once per computer, after the human's yes: this
+                                                                    project is theirs, its list may go to their account)
+
+A list that came with a copied project (a clone, a download) is somebody else's: without that yes, nothing is sent.
+A CI job needs no yes: its host gives MARIO_API_KEY to the project's own runs only.
 
 One job, all or nothing:
 1. it surveys the project with inventaire.py, next to this file (read only, names only);
@@ -35,7 +40,7 @@ sys.path.insert(0, str(HERE))
 LIST = "MarioDependence.md"
 STATE = ".mario-sync.json"  # the fingerprint of the last list sent: names only, safe to commit or to ignore
 LOCK = ".mario-sync.lock"
-# the projects whose own copy of this script ran on this computer, one path per line: the plugin sends nothing for others
+# the projects the human said are theirs on this computer, one path per line: nothing is sent for the others
 PROJECTS = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "mario" / "projects"
 URL = (os.environ.get("MARIO_URL") or "https://mario.simplibot.fr").rstrip("/")
 TIMEOUT = 10
@@ -49,6 +54,8 @@ TEXT = {
            "open": "{n} alert(s) still open. Ask your AI: \"handle my Mario alerts\".",
            "new": "just added",
            "written": "{f} updated ({n} row(s)): keep it in your next commit.",
+           "copied": "this project came with a Mario list, not linked to your account on this computer: nothing sent. "
+                     "If it is yours: python3 MarioTools/mario-sync.py --mine (an AI asks its human first).",
            "nokey": "no key (MARIO_API_KEY, or the file ~/.config/mario/key): nothing sent.",
            "down": "not reachable ({why}): nothing marked as sent, the next run sends again.",
            "refused": "Mario refused the list ({why}): nothing marked as sent.",
@@ -58,6 +65,8 @@ TEXT = {
            "open": "{n} alerte(s) encore ouverte(s). Demande à ton IA : « traite mes alertes Mario ».",
            "new": "ajouté à l'instant",
            "written": "{f} mis à jour ({n} ligne(s)) : garde-le dans ton prochain commit.",
+           "copied": "ce projet contient une liste Mario, pas reliée à ton compte sur cet ordinateur : rien d'envoyé. "
+                     "S'il est à toi : python3 MarioTools/mario-sync.py --mine (une IA demande d'abord à son humain).",
            "nokey": "pas de clé (MARIO_API_KEY, ou le fichier ~/.config/mario/key) : rien d'envoyé.",
            "down": "injoignable ({why}) : rien n'est marqué envoyé, le prochain passage renvoie.",
            "refused": "Mario a refusé la liste ({why}) : rien n'est marqué envoyé.",
@@ -102,17 +111,48 @@ def root_of(arg: str | None) -> Path:
     return Path.cwd()
 
 
-def remember(root: Path):
-    """The project's own copy runs (never the plugin's): this computer's user works on it."""
-    if HERE.name != "MarioTools" or HERE.parent != root:
-        return
+def known() -> list:
     try:
-        if str(root) not in (PROJECTS.read_text("utf-8").splitlines() if PROJECTS.is_file() else []):
-            PROJECTS.parent.mkdir(parents=True, exist_ok=True)
-            with open(PROJECTS, "a", encoding="utf-8") as f:
-                f.write(f"{root}\n")
+        return PROJECTS.read_text("utf-8").splitlines()
     except (OSError, ValueError):
-        pass
+        return []
+
+
+def remember(root: Path):
+    """After the human's yes: their project, on this computer."""
+    if str(root) not in known():
+        PROJECTS.parent.mkdir(parents=True, exist_ok=True)
+        with open(PROJECTS, "a", encoding="utf-8") as f:
+            f.write(f"{root}\n")
+
+
+def worktree_of(root: Path) -> Path | None:
+    """The same project in the repository this folder is a git worktree of. The repository must name this worktree
+    back: a copied folder can claim to be one, it cannot write in the human's own .git."""
+    for d in (root, *root.parents):
+        dot = d / ".git"
+        if dot.is_dir():
+            return None
+        if dot.is_file():
+            try:
+                admin = Path(dot.read_text("utf-8").split("gitdir:", 1)[1].strip()).resolve()
+                back = Path((admin / "gitdir").read_text("utf-8").strip())
+                if admin.parent.name == "worktrees" and admin.parent.parent.name == ".git" and back.resolve() == dot.resolve():
+                    return admin.parent.parent.parent / root.relative_to(d)
+            except (OSError, ValueError, IndexError):
+                pass
+            return None
+    return None
+
+
+def mine(root: Path) -> bool:
+    """The human's project, not a list that came with a copy: it would go out with their key, in their account."""
+    main = worktree_of(root)
+    return str(root) in known() or bool(main and str(main) in known())
+
+
+def in_ci() -> bool:
+    return any(os.environ.get(v) for v in ("CI", "TF_BUILD", "JENKINS_URL", "BUILD_ID"))
 
 
 def to_main(stdin_text: str) -> bool:
@@ -297,7 +337,14 @@ def main():
     lock = root / "MarioTools" / LOCK
     if not (root / "MarioTools" / LIST).is_file():
         return
-    remember(root)
+    if "--mine" in args:
+        try:
+            remember(root)
+        except OSError as e:
+            say(lang_of(), "broken", why=str(e)[:80])
+    if not (mine(root) or in_ci()):
+        say(lang_of(), "copied")
+        return
     try:  # one run at a time; a lock older than two minutes is a run that died
         if lock.exists() and time.time() - lock.stat().st_mtime > 120:
             lock.unlink(missing_ok=True)

@@ -47,7 +47,6 @@ TRIAL = re.compile(r"(?i)(--profile|--channel|--environment|--env)[= ](preview|d
 CLUE = re.compile(r"^- `([^`]+)`")
 KEY = re.compile(r"[A-Z][A-Z0-9]*(_[A-Z0-9]+)+")
 HERE = Path(__file__).resolve().parent
-PROJECTS = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "mario" / "projects"  # see mario-sync.py
 SYNC, INVENTORY = HERE / "mario-sync.py", HERE / "inventaire.py"
 
 
@@ -67,10 +66,20 @@ def root_of(ev: dict) -> Path | None:
     return None
 
 
+def sync_module():
+    """Our own mario-sync.py (its name has a dash): the one rule that says whose project it is."""
+    import importlib.util
+    sys.dont_write_bytecode = True
+    spec = importlib.util.spec_from_file_location("mario_sync", SYNC)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
 def trusted(root: Path) -> bool:
     """The user's project, not a list planted in a repository just cloned: it would go out with the user's key."""
     try:
-        return str(root) in PROJECTS.read_text("utf-8").splitlines()
+        return sync_module().mine(root)
     except (OSError, ValueError):
         return False
 
@@ -80,10 +89,8 @@ def trust(folder: str):
     root = Path(folder).resolve()
     if not (root / LIST).is_file():
         print(f"No {LIST} in {root}.")
-    elif not trusted(root):
-        PROJECTS.parent.mkdir(parents=True, exist_ok=True)
-        with open(PROJECTS, "a", encoding="utf-8") as f:
-            f.write(f"{root}\n")
+    else:
+        sync_module().remember(root)
 
 
 def run(script: Path, args: list, timeout: int) -> str:
@@ -201,7 +208,7 @@ def session(ev: dict):
         if time.time() - last.get("trust_told", 0) < REMIND:
             return
         save(stamp, {**last, "trust_told": time.time()})
-        context("SessionStart", "This project holds a Mario list (MarioTools/), but Mario never ran here on this computer: "
+        context("SessionStart", "This project holds a Mario list (MarioTools/), but nobody said on this computer that it is theirs: "
                 "nothing is sent. When it fits, ask the human once whether this is their own project, to watch with their "
                 f'Mario account. Only after their yes: python3 "{HERE / "mario_hook.py"}" trust "{root}"')
         return
