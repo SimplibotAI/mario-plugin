@@ -3,7 +3,7 @@
 Your project depends on outside tools: payment services, databases, hosts, packages. When one of them has a security
 problem, you need to know. Mario watches them for you, and this plugin brings its alerts into the AI you code with.
 
-It works with **Claude Code** and **OpenCode** (versions 1 and 2).
+It works with **Claude Code**, **OpenCode** (versions 1 and 2) and **Antigravity** (Google's coding tool, the `agy` command).
 
 ## Before you start
 
@@ -31,6 +31,12 @@ opencode plugin add 'github:SimplibotAI/mario-plugin#main::path:mario'
 { "plugin": ["file:///path/to/mario-plugin/mario/opencode/index.js"] }
 ```
 
+**Antigravity**: download this repository, then in a terminal:
+
+```
+agy plugin install /path/to/mario-plugin/mario
+```
+
 Then ask your AI: **"Check my project with Mario"**. It lists the tools of your project, shows you the list, and asks for
 your OK before it sends anything. Until you do this, the plugin stays silent.
 
@@ -51,6 +57,8 @@ To fix an alert, ask: **"Handle my Mario alerts"**. Your AI does not start fixin
 - **The list** is a file you can read in your project: `MarioTools/MarioDependence.md`.
 - **Privacy**: it sends the names of tools, never a password, a key or the content of your code.
 - **It never blocks you**: if Mario does not answer, your work goes on.
+- **In Antigravity**, the list is sent right after the deploy command instead of just before, and the reminder about a
+  new tool reaches your AI at its next step. Antigravity gives a plugin no other way that cannot block your work.
 - **Cost**: about 130 tokens more per session (a token is a piece of a word, the unit AIs are billed in), and up to 250
   more on the first session of a day with alerts. In a project that does not use Mario, your AI only reads the short
   description of the plugin's skill; nothing else runs.
@@ -58,6 +66,6 @@ To fix an alert, ask: **"Handle my Mario alerts"**. Your AI does not start fixin
 ## Remove it
 
 Claude Code: `/plugin uninstall mario@mario`. OpenCode 2: `opencode plugin remove
-'github:SimplibotAI/mario-plugin#main::path:mario'`. OpenCode 1: delete the line you added.
+'github:SimplibotAI/mario-plugin#main::path:mario'`. OpenCode 1: delete the line you added. Antigravity: `agy plugin uninstall mario`.
 
 More: https://mario.simplibot.fr
