@@ -130,6 +130,8 @@ def note(ev: dict) -> dict:
 
 def main():
     what = sys.argv[1] if len(sys.argv) > 1 else ""
+    if hasattr(sys.stdin, "reconfigure"):
+        sys.stdin.reconfigure(encoding="utf-8", errors="replace")  # Python on Windows would read the accents of a path wrong
     answer = {}
     try:
         answer = {"session": session, "tool": tool, "note": note}.get(what, lambda e: {})(event())

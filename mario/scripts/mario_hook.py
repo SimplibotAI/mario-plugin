@@ -96,8 +96,8 @@ def trust(folder: str):
 
 def run(script: Path, args: list, timeout: int) -> str:
     try:
-        r = subprocess.run([sys.executable, str(script), *args], capture_output=True, text=True, timeout=timeout,
-                           stdin=subprocess.DEVNULL)
+        r = subprocess.run([sys.executable, str(script), *args], capture_output=True, encoding="utf-8", errors="replace",
+                           timeout=timeout, env={**os.environ, "PYTHONUTF8": "1"}, stdin=subprocess.DEVNULL)
         return (r.stdout + r.stderr).strip()  # mario-sync speaks on stderr, so that a git push shows it
     except (OSError, subprocess.SubprocessError):
         return ""
@@ -169,6 +169,20 @@ def key_rows(root: Path) -> set:
     return {n for n in names if KEY.fullmatch(n) and ACCESS.search(n)}
 
 
+def doubles(root: Path) -> set:
+    """Names that have both a service row and a package row (`Resend` and `resend`): one tool, two rows."""
+    sys.dont_write_bytecode = True
+    from inventaire import md_rows, squash
+    kinds = {}
+    try:
+        for r in md_rows((root / LIST).read_text("utf-8", "replace")):
+            name, kind = squash(str(r.get("tool", ""))), str(r.get("type", "")).strip("` ").lower()
+            kinds.setdefault(name, {}).setdefault(kind, str(r.get("tool", "")).strip("` "))
+    except OSError:
+        return set()
+    return {k["service"] for n, k in kinds.items() if n and "service" in k and ("library" in k or "dev-tool" in k)}
+
+
 def context(name: str, text: str):
     out = {"hookSpecificOutput": {"hookEventName": name, "additionalContext": text}}
     if os.environ.get("COPILOT_PLUGIN_ROOT"):  # GitHub Copilot CLI reads Claude's hooks, but this answer at the top level only
@@ -195,7 +209,8 @@ def session(ev: dict):
     state_path = session_file(ev)
     state = load(state_path)
     if state.get("root") != str(root):  # a new session: what the list leaves out now; `changed` reports what comes after
-        state = {"root": str(root), "known": sorted(clues(root)), "key_rows": sorted(key_rows(root))}
+        state = {"root": str(root), "known": sorted(clues(root)), "key_rows": sorted(key_rows(root)),
+                 "doubles": sorted(doubles(root))}
         save(state_path, state)
     elif state.get("alerts_told"):  # a resumed session already heard about the alerts
         return
@@ -242,18 +257,27 @@ def session(ev: dict):
 
 
 def list_changed(ev: dict):
-    """The list was just edited: a new row named after a key is a double, said once."""
+    """The list was just edited: a new row named after a key, or a service and its package on two rows: said once."""
     root = root_of(ev)
     state_path = session_file(ev)
     state = load(state_path)
     if not root or state.get("root") != str(root):
         return
     new = sorted(key_rows(root) - set(state.get("key_rows", [])))
-    if not new:
+    now = doubles(root)
+    twice = sorted(now - set(state.get("doubles", now)))  # no record of the start of the session: not news
+    if not new and not twice:
         return
-    save(state_path, {**state, "key_rows": sorted(set(state.get("key_rows", [])) | set(new))})
-    context("PostToolUse", f"Mario: {', '.join(f'`{n}`' for n in new)} in {LIST} is a key, not a tool. Put it in the Clues of "
-            "its tool's row (add that row if there is none), and remove the row named after the key.")
+    save(state_path, {**state, "key_rows": sorted(set(state.get("key_rows", [])) | set(new)),
+                      "doubles": sorted(set(state.get("doubles", [])) | set(twice))})
+    said = []
+    if new:
+        said.append(f"{', '.join(f'`{n}`' for n in new)} in {LIST} is a key, not a tool. Put it in the Clues of "
+                    "its tool's row (add that row if there is none), and remove the row named after the key.")
+    if twice:
+        said.append(f"{', '.join(f'`{n}`' for n in twice)} has two rows in {LIST}, a service and its package: one tool, one row. Keep the "
+                    "service row, with the package in its Clues and its version in Version, and remove the package row.")
+    context("PostToolUse", "Mario: " + " ".join(said))
 
 
 def edited(args) -> list:
@@ -290,7 +314,7 @@ def changed(ev: dict):
     items = by_tool(new)
     names = ", ".join(items[:12]) + (f" and {len(items) - 12} more" if len(items) > 12 else "")
     context("PostToolUse", f"Mario: new clues of outside tools, not in {LIST} yet: {names}. As the Mario section of "
-            "AGENTS.md says, add or complete their rows now, one row per tool, never a row for a key (`python3 MarioTools/inventaire.py --check "
+            "AGENTS.md says, add or complete their rows now, one row per tool (a service and its own package of the same name: one service row), never a row for a key (`python3 MarioTools/inventaire.py --check "
             "MarioTools/MarioDependence.md .` shows what is left). The next push sends them to Mario.")
 
 
@@ -298,7 +322,7 @@ def git_hook_has_mario(cwd: Path) -> bool:
     """The pre-push hook git will run from here (core.hooksPath included), and husky's own file behind it."""
     try:
         r = subprocess.run(["git", "-C", str(cwd), "rev-parse", "--git-path", "hooks/pre-push"], capture_output=True,
-                           text=True, timeout=10)
+                           encoding="utf-8", errors="replace", timeout=10)
     except (OSError, subprocess.SubprocessError):
         return False
     if r.returncode:
@@ -351,6 +375,9 @@ def ship(ev: dict):
 
 
 def main():
+    for flow in (sys.stdin, sys.stdout):  # Claude Code speaks UTF-8; Python on Windows would not, and an emoji would stop it
+        if hasattr(flow, "reconfigure"):
+            flow.reconfigure(encoding="utf-8", errors="replace")
     what = sys.argv[1] if len(sys.argv) > 1 else ""
     if what == "trust" and len(sys.argv) > 2:
         return trust(sys.argv[2])

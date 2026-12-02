@@ -1396,6 +1396,9 @@ takes the key and never calls Mario: curl does, with the key in MARIO_API_KEY.
 
 
 def main():
+    for flow in (sys.stdout, sys.stderr):  # Python on Windows would write its own code page to whoever reads this
+        if hasattr(flow, "reconfigure"):
+            flow.reconfigure(encoding="utf-8", errors="replace")
     args = sys.argv[1:]
     known = ("--body", "--fill", "--rows", "--check", "--alerts", "--verdict")
     if args and args[0].startswith("-") and args[0] not in known:

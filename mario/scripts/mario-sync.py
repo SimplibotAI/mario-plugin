@@ -28,6 +28,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 import urllib.error
@@ -316,6 +317,9 @@ def _write(md: Path, lines: list, before: str, lang: str, n: int):
 
 
 def main():
+    for flow in (sys.stdout, sys.stderr):  # Python on Windows would write its own code page to whoever reads this
+        if hasattr(flow, "reconfigure"):
+            flow.reconfigure(encoding="utf-8", errors="replace")
     args = [a for a in sys.argv[1:]]
     force = "--force" in args
     pre_push = "--pre-push" in args
@@ -331,7 +335,11 @@ def main():
         if refs.strip():
             force = force or to_main(refs)
         else:  # another hook read git's input first: the branch being pushed is most often the current one
-            head = os.popen("git symbolic-ref --short -q HEAD 2>/dev/null").read().strip()
+            try:
+                head = subprocess.run(["git", "symbolic-ref", "--short", "-q", "HEAD"], capture_output=True,
+                                      encoding="utf-8", errors="replace", timeout=10).stdout.strip()
+            except (OSError, subprocess.SubprocessError):
+                head = ""
             force = force or head in ("main", "master")
     root = root_of(folders[0] if folders else None)
     lock = root / "MarioTools" / LOCK
