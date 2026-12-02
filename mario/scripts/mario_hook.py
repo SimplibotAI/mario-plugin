@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mario plugin hooks for Claude Code. No AI, no package, never blocks: every path ends with exit 0.
+"""Mario plugin hooks for Claude Code and GitHub Copilot CLI. No AI, no package, never blocks: every path ends with exit 0.
 
     mario_hook.py session   SessionStart: the open alerts of the project, one call to Mario at most every 4 hours
     mario_hook.py changed   PostToolUse: a dependency file was edited or a package installed; names the tools that
@@ -45,6 +45,7 @@ DEPLOY = re.compile(r"(vercel( deploy)?( --?\w[\w-]*(=\S+)?)*$|vercel( deploy)? 
 PUSH = re.compile(r"git(\s+-C\s+\S+)?\s+push(\s|$)")
 TRIAL = re.compile(r"(?i)(--profile|--channel|--environment|--env)[= ](preview|development|dev|staging|test)\b")
 CLUE = re.compile(r"^- `([^`]+)`")
+PATCHED = re.compile(r"^\*\*\* (?:Add|Update) File: (.+)$", re.M)
 KEY = re.compile(r"[A-Z][A-Z0-9]*(_[A-Z0-9]+)+")
 HERE = Path(__file__).resolve().parent
 SYNC, INVENTORY = HERE / "mario-sync.py", HERE / "inventaire.py"
@@ -169,7 +170,10 @@ def key_rows(root: Path) -> set:
 
 
 def context(name: str, text: str):
-    print(json.dumps({"hookSpecificOutput": {"hookEventName": name, "additionalContext": text}}, ensure_ascii=False))
+    out = {"hookSpecificOutput": {"hookEventName": name, "additionalContext": text}}
+    if os.environ.get("COPILOT_PLUGIN_ROOT"):  # GitHub Copilot CLI reads Claude's hooks, but this answer at the top level only
+        out["additionalContext"] = text
+    print(json.dumps(out, ensure_ascii=False))
 
 
 def tidy():
@@ -252,15 +256,22 @@ def list_changed(ev: dict):
             "its tool's row (add that row if there is none), and remove the row named after the key.")
 
 
+def edited(args) -> list:
+    """The files of an edit: Claude's `file_path`, or the patch that GitHub Copilot CLI sends as one text."""
+    if isinstance(args, str):
+        return [f.strip() for f in PATCHED.findall(args)]
+    return [str(args.get("file_path") or args.get("path") or "")]
+
+
 def changed(ev: dict):
     tool, args = ev.get("tool_name", ""), ev.get("tool_input") or {}
-    command = str(args.get("command", ""))
-    if Path(LIST).name in (command if tool == "Bash" else str(args.get("file_path", ""))) and not INSTALL.search(command):
+    command = str(args.get("command", "")) if tool == "Bash" and isinstance(args, dict) else ""
+    files = [] if tool == "Bash" else edited(args)
+    manifest = any(Path(f).name in MANIFESTS or f.endswith(".pbxproj") for f in files)
+    in_list = Path(LIST).name in command or any(Path(LIST).name in f for f in files)
+    if in_list and not manifest and not INSTALL.search(command):
         return list_changed(ev)
-    if tool == "Bash":
-        if not INSTALL.search(command):
-            return
-    elif Path(str(args.get("file_path", ""))).name not in MANIFESTS and not str(args.get("file_path", "")).endswith(".pbxproj"):
+    if not manifest and not INSTALL.search(command):
         return
     root = root_of(ev)
     if not root:
