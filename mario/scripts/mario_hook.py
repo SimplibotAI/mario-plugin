@@ -78,6 +78,11 @@ def key_of(root: Path) -> str:
     return hashlib.sha256(str(root).encode()).hexdigest()[:16]
 
 
+def session_file(ev: dict) -> Path:
+    name = re.sub(r"[^\w-]", "_", str(ev.get("session_id", "none")))  # outside the f-string: Python before 3.12 refuses it there
+    return CACHE / f"session-{name}.json"
+
+
 def load(path: Path) -> dict:
     try:
         return json.loads(path.read_text("utf-8"))
@@ -121,7 +126,7 @@ def session(ev: dict):
         return
     tidy()
     sync = root / "MarioTools" / "mario-sync.py"
-    state_path = CACHE / f"session-{re.sub(r'[^\w-]', '_', str(ev.get('session_id', 'none')))}.json"
+    state_path = session_file(ev)
     state = load(state_path)
     if state.get("root") != str(root):  # a new session: what the list leaves out now; `changed` reports what comes after
         state = {"root": str(root), "known": sorted(clues(root))}
@@ -172,7 +177,7 @@ def changed(ev: dict):
     root = root_of(ev)
     if not root:
         return
-    state_path = CACHE / f"session-{re.sub(r'[^\w-]', '_', str(ev.get('session_id', 'none')))}.json"
+    state_path = session_file(ev)
     state = load(state_path)
     now = clues(root)
     if state.get("root") != str(root):  # the session hook did not run here: what is missing now is not news
@@ -185,7 +190,7 @@ def changed(ev: dict):
     save(state_path, state)
     names = ", ".join(f"`{n}`" for n in new[:12]) + (f" and {len(new) - 12} more" if len(new) > 12 else "")
     context("PostToolUse", f"Mario: new clues of outside tools, not in {LIST} yet: {names}. As the Mario section of "
-            "AGENTS.md says, add or complete their rows now (`python3 MarioTools/inventaire.py --check "
+            "AGENTS.md says, add or complete their rows now, one row per tool with its keys as clues (`python3 MarioTools/inventaire.py --check "
             "MarioTools/MarioDependence.md .` shows what is left). The next push sends them to Mario.")
 
 
