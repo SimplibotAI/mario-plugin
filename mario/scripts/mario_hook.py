@@ -45,6 +45,7 @@ DEPLOY = re.compile(r"(vercel( deploy)?( --?\w[\w-]*(=\S+)?)*$|vercel( deploy)? 
 PUSH = re.compile(r"git(\s+-C\s+\S+)?\s+push(\s|$)")
 TRIAL = re.compile(r"(?i)(--profile|--channel|--environment|--env)[= ](preview|development|dev|staging|test)\b")
 CLUE = re.compile(r"^- `([^`]+)`")
+KEY = re.compile(r"[A-Z][A-Z0-9]*(_[A-Z0-9]+)+")
 HERE = Path(__file__).resolve().parent
 SYNC, INVENTORY = HERE / "mario-sync.py", HERE / "inventaire.py"
 
@@ -106,6 +107,40 @@ def clues(root: Path) -> set:
     return {m.group(1) for line in out.splitlines() if (m := CLUE.match(line))}
 
 
+def by_tool(new: list) -> list:
+    """One entry per tool, with its keys and domains: listed apart, weak models write a second row for them."""
+    sys.dont_write_bytecode = True
+    from inventaire import GENERIC, brand, squash
+    names = {}  # `Stripe` cited in a comment and the package `stripe` are one tool: the package's name stays
+    for n in sorted((n for n in new if not KEY.fullmatch(n)), reverse=True):
+        names.setdefault(squash(n), n)
+    owner = {}
+    for n in list(names.values()):  # api.stripe.com goes with stripe
+        t = names.get(squash(brand(n.lower()))) if "." in n and "/" not in n else None
+        if t and t != n:
+            owner[n] = t
+    tools = sorted((n for n in names.values() if n not in owner), key=len)
+    for k in (n for n in new if KEY.fullmatch(n)):
+        words = [w for w in k.lower().split("_") if len(w) >= 4 and w not in GENERIC]
+        owner[k] = next((t for t in tools for w in words if w in squash(t)), None)
+    out = []
+    for t in sorted(tools):
+        mine = ", ".join(f"`{c}`" for c in sorted(owner) if owner[c] == t)
+        out.append(f"`{t}`" + (f" (with {mine} in its Clues)" if mine else ""))
+    return out + [f"`{k}` (a clue of the tool it opens)" for k in sorted(owner) if not owner[k]]
+
+
+def key_rows(root: Path) -> set:
+    """Rows of the list named after a key: a key is a clue of its tool, never a tool."""
+    sys.dont_write_bytecode = True
+    from inventaire import ACCESS, md_rows
+    try:
+        names = {str(r.get("tool", "")).strip("` ") for r in md_rows((root / LIST).read_text("utf-8", "replace"))}
+    except OSError:
+        return set()
+    return {n for n in names if KEY.fullmatch(n) and ACCESS.search(n)}
+
+
 def context(name: str, text: str):
     print(json.dumps({"hookSpecificOutput": {"hookEventName": name, "additionalContext": text}}, ensure_ascii=False))
 
@@ -129,7 +164,7 @@ def session(ev: dict):
     state_path = session_file(ev)
     state = load(state_path)
     if state.get("root") != str(root):  # a new session: what the list leaves out now; `changed` reports what comes after
-        state = {"root": str(root), "known": sorted(clues(root))}
+        state = {"root": str(root), "known": sorted(clues(root)), "key_rows": sorted(key_rows(root))}
         save(state_path, state)
     elif state.get("alerts_told"):  # a resumed session already heard about the alerts
         return
@@ -167,10 +202,28 @@ def session(ev: dict):
             "handle them unasked.")
 
 
+def list_changed(ev: dict):
+    """The list was just edited: a new row named after a key is a double, said once."""
+    root = root_of(ev)
+    state_path = session_file(ev)
+    state = load(state_path)
+    if not root or state.get("root") != str(root):
+        return
+    new = sorted(key_rows(root) - set(state.get("key_rows", [])))
+    if not new:
+        return
+    save(state_path, {**state, "key_rows": sorted(set(state.get("key_rows", [])) | set(new))})
+    context("PostToolUse", f"Mario: {', '.join(f'`{n}`' for n in new)} in {LIST} is a key, not a tool. Put it in the Clues of "
+            "its tool's row (add that row if there is none), and remove the row named after the key.")
+
+
 def changed(ev: dict):
     tool, args = ev.get("tool_name", ""), ev.get("tool_input") or {}
+    command = str(args.get("command", ""))
+    if Path(LIST).name in (command if tool == "Bash" else str(args.get("file_path", ""))) and not INSTALL.search(command):
+        return list_changed(ev)
     if tool == "Bash":
-        if not INSTALL.search(str(args.get("command", ""))):
+        if not INSTALL.search(command):
             return
     elif Path(str(args.get("file_path", ""))).name not in MANIFESTS and not str(args.get("file_path", "")).endswith(".pbxproj"):
         return
@@ -188,9 +241,10 @@ def changed(ev: dict):
         return
     state["told"] = sorted(set(state.get("told", [])) | set(new))
     save(state_path, state)
-    names = ", ".join(f"`{n}`" for n in new[:12]) + (f" and {len(new) - 12} more" if len(new) > 12 else "")
+    items = by_tool(new)
+    names = ", ".join(items[:12]) + (f" and {len(items) - 12} more" if len(items) > 12 else "")
     context("PostToolUse", f"Mario: new clues of outside tools, not in {LIST} yet: {names}. As the Mario section of "
-            "AGENTS.md says, add or complete their rows now, one row per tool with its keys as clues (`python3 MarioTools/inventaire.py --check "
+            "AGENTS.md says, add or complete their rows now, one row per tool, never a row for a key (`python3 MarioTools/inventaire.py --check "
             "MarioTools/MarioDependence.md .` shows what is left). The next push sends them to Mario.")
 
 
