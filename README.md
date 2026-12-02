@@ -52,7 +52,8 @@ To fix an alert, ask: **"Handle my Mario alerts"**. Your AI does not start fixin
 - **Privacy**: it sends the names of tools, never a password, a key or the content of your code.
 - **It never blocks you**: if Mario does not answer, your work goes on.
 - **Cost**: about 130 tokens more per session (a token is a piece of a word, the unit AIs are billed in), and up to 250
-  more on the first session of a day with alerts. Nothing in a project that does not use Mario.
+  more on the first session of a day with alerts. In a project that does not use Mario, your AI only reads the short
+  description of the plugin's skill; nothing else runs.
 
 ## Remove it
 
