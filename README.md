@@ -1,22 +1,62 @@
-# Mario for Claude Code
+# Mario for your coding AI
 
-Mario watches the outside tools of your project (APIs, SDKs, hosts) and tells you when one of them has a security issue.
+Your project depends on outside tools: payment services, databases, hosts, packages. When one of them has a security
+problem, you need to know. Mario watches them for you, and this plugin brings its alerts into the AI you code with.
+
+It works with **Claude Code** and **OpenCode** (versions 1 and 2).
+
+## Before you start
+
+You need Python 3.9 or later (already on most Macs and Linux machines; not tested on Windows yet), and a Mario account. The first time, your AI
+walks you through it.
 
 ## Install
+
+**Claude Code**, inside a session:
 
 ```
 /plugin marketplace add SimplibotAI/mario-plugin
 /plugin install mario@mario
 ```
 
-Then ask Claude: "Check my project with Mario".
+**OpenCode 2**, in a terminal:
 
-## What it does
+```
+opencode plugin add 'github:SimplibotAI/mario-plugin#main::path:mario'
+```
 
-- At the start of a session, Claude tells you the open alerts of the project (one call to Mario at most every 4 hours).
-- When Claude adds a dependency, it is reminded to put the new tool on the project's Mario list.
-- Before Claude deploys, the list is sent to Mario.
+**OpenCode 1**: download this repository, then add the path of the file to your `opencode.json`:
 
-The hooks never block your work and read tool names only, never a secret value.
+```json
+{ "plugin": ["file:///path/to/mario-plugin/mario/opencode/index.js"] }
+```
+
+Then ask your AI: **"Check my project with Mario"**. It lists the tools of your project, shows you the list, and asks for
+your OK before it sends anything. Until you do this, the plugin stays silent.
+
+## What happens next
+
+You keep working as usual. The plugin acts at three moments, by itself:
+
+| When | What it does | Example |
+|---|---|---|
+| You start a session | Your AI tells you the alerts still open, once a day at most | "Mario: 1 open alert on Sentry" |
+| Your AI adds a tool | It is reminded to write that tool on your Mario list | You add Stripe, a Stripe line appears in the list |
+| Your AI deploys | The list is sent to Mario first, so the new tools are watched | Stripe is now watched |
+
+To fix an alert, ask: **"Handle my Mario alerts"**. Your AI does not start fixing things unless you ask.
+
+## Good to know
+
+- **The list** is a file you can read in your project: `MarioTools/MarioDependence.md`.
+- **Privacy**: it sends the names of tools, never a password, a key or the content of your code.
+- **It never blocks you**: if Mario does not answer, your work goes on.
+- **Cost**: about 130 tokens more per session (a token is a piece of a word, the unit AIs are billed in), and up to 250
+  more on the first session of a day with alerts. Nothing in a project that does not use Mario.
+
+## Remove it
+
+Claude Code: `/plugin uninstall mario@mario`. OpenCode 2: `opencode plugin remove
+'github:SimplibotAI/mario-plugin#main::path:mario'`. OpenCode 1: delete the line you added.
 
 More: https://mario.simplibot.fr
