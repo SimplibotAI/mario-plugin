@@ -21,7 +21,7 @@ fixed ones, the steps to tick and what is still missing: run it again after each
 READ ONLY on the project. It installs nothing, runs nothing of the project, sends nothing over the network.
 It prints NAMES only (packages, versions, variable names, domains, files), never the value of a variable,
 a key or a password. Standard Python 3.8+ only, no package to install.
-Source: https://mario.simplibot.fr/inventaire.py (MIT). Read it before running it if you like: it is short.
+Source: https://marioradar.com/inventaire.py (MIT). Read it before running it if you like: it is short.
 """
 import json
 import os
@@ -1278,7 +1278,7 @@ def problems_of(f: dict) -> list:
 
 
 SEND = """  python3 "${TMPDIR:-/tmp}/mario-inventaire.py" --verdict "$LIST" <sheet id> <status> "<reason>" q1 q2 \\
-    | curl -sS https://mario.simplibot.fr/api/v1/alertes/<sheet id>/statut -H "Authorization: Bearer $MARIO_API_KEY" \\
+    | curl -sS https://marioradar.com/api/v1/alertes/<sheet id>/statut -H "Authorization: Bearer $MARIO_API_KEY" \\
       -H "Content-Type: application/json" --data @-"""
 
 
@@ -1381,15 +1381,15 @@ def verdict(md: Path, sheet: str, status: str, reason: str, steps: list):
 
 
 NEXT = """
-After the survey and your list, the key and Mario (step 5 of https://mario.simplibot.fr/skill.md). This script never
+After the survey and your list, the key and Mario (step 5 of https://marioradar.com/skill.md). This script never
 takes the key and never calls Mario: curl does, with the key in MARIO_API_KEY.
 
   export MARIO_API_KEY=...   # the key the human gave; never write it in a file
   LIST=/path/to/the/project/MarioTools/MarioDependence.md
-  curl -sS https://mario.simplibot.fr/api/v1/projets -H "Authorization: Bearer $MARIO_API_KEY" \\
+  curl -sS https://marioradar.com/api/v1/projets -H "Authorization: Bearer $MARIO_API_KEY" \\
     -H "Content-Type: application/json" --data '{"nom": "<project name>"}'
   python3 "${TMPDIR:-/tmp}/mario-inventaire.py" --body "$LIST" > "${TMPDIR:-/tmp}/mario-outils.json"
-  curl -sS https://mario.simplibot.fr/api/v1/alertes -H "Authorization: Bearer $MARIO_API_KEY" \\
+  curl -sS https://marioradar.com/api/v1/alertes -H "Authorization: Bearer $MARIO_API_KEY" \\
     -H "Content-Type: application/json" --data @"${TMPDIR:-/tmp}/mario-outils.json" > "${TMPDIR:-/tmp}/mario-reponse.json"
   python3 "${TMPDIR:-/tmp}/mario-inventaire.py" --fill "$LIST" "${TMPDIR:-/tmp}/mario-reponse.json"
 """

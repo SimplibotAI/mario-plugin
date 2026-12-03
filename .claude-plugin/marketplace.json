@@ -4,7 +4,7 @@
   "description": "Mario, the security watch for the tools your project depends on",
   "owner": {
     "name": "Simplibot",
-    "url": "https://mario.simplibot.fr"
+    "url": "https://marioradar.com"
   },
   "plugins": [
     {

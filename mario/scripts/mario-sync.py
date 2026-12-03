@@ -20,7 +20,7 @@ The list is written in one go (a copy, then a swap), never half. When the send f
 the next run sends again. Ten runs do what one run does. It says nothing when there is nothing new.
 It never stops a push or a deploy: it always exits 0.
 The key: MARIO_API_KEY, else the file ~/.config/mario/key (outside the project, never in a project file).
-Standard Python 3.9+ only. Source: https://mario.simplibot.fr/mario-sync.py (MIT).
+Standard Python 3.9+ only. Source: https://marioradar.com/mario-sync.py (MIT).
 """
 from __future__ import annotations
 
@@ -43,7 +43,7 @@ STATE = ".mario-sync.json"  # the fingerprint of the last list sent: names only,
 LOCK = ".mario-sync.lock"
 # the projects the human said are theirs on this computer, one path per line: nothing is sent for the others
 PROJECTS = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "mario" / "projects"
-URL = (os.environ.get("MARIO_URL") or "https://mario.simplibot.fr").rstrip("/")
+URL = (os.environ.get("MARIO_URL") or "https://marioradar.com").rstrip("/")
 TIMEOUT = 10
 DAYS = 90  # the alerts of the last 90 days: a tool just added comes with the flaws already known
 MAIN = re.compile(r"^refs/heads/(main|master)$")

@@ -75,4 +75,4 @@ To fix an alert, ask: **"Handle my Mario alerts"**. Your AI does not start fixin
 Claude Code: `/plugin uninstall mario@mario`. OpenCode 2: `opencode plugin remove
 'github:SimplibotAI/mario-plugin#main::path:mario'`. OpenCode 1: delete the line you added. Antigravity: `agy plugin uninstall mario`. GitHub Copilot CLI: `copilot plugin uninstall mario`.
 
-More: https://mario.simplibot.fr
+More: https://marioradar.com

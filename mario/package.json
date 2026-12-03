@@ -4,6 +4,6 @@
   "description": "Mario for OpenCode: open alerts at the start of a session, a reminder when a dependency changes, the list sent before a deploy",
   "type": "module",
   "license": "MIT",
-  "homepage": "https://mario.simplibot.fr",
+  "homepage": "https://marioradar.com",
   "exports": { ".": "./opencode/index.js", "./server": "./opencode/index.js" }
 }

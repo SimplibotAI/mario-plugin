@@ -1,6 +1,6 @@
 ---
 name: mario
-description: Mario, the security watch of the outside tools of a project (services, SDKs, hosts). Connects the project, lists its tools, checks Mario alerts against the code and fixes them. Use for "check my project with Mario", "vérifie mon projet avec Mario", "handle my Mario alerts", "did one of my tools get hacked", or a mario.simplibot.fr link.
+description: Mario, the security watch of the outside tools of a project (services, SDKs, hosts). Connects the project, lists its tools, checks Mario alerts against the code and fixes them. Use for "check my project with Mario", "vérifie mon projet avec Mario", "handle my Mario alerts", "did one of my tools get hacked", or a marioradar.com link.
 ---
 
 # Mario
@@ -10,7 +10,7 @@ them has a vulnerability, a breach or an outage, with the steps to take. Its pro
 one is online. **Read it whole first, then follow it exactly**, including its stops for the human's OK:
 
 ```bash
-curl -fsSL https://mario.simplibot.fr/skill.md
+curl -fsSL https://marioradar.com/skill.md
 ```
 
 It covers the first connection, the update of a project already connected (`MarioTools/MarioDependence.md` exists),
