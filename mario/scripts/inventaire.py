@@ -28,6 +28,7 @@ import os
 import re
 import sys
 from collections import defaultdict
+from functools import cmp_to_key
 from pathlib import Path
 
 SKIP_DIRS = {"node_modules", ".git", "dist", "build", ".next", ".nuxt", ".svelte-kit", "Pods", ".venv", "venv",
@@ -946,15 +947,16 @@ def uncovered(text: str, surveys: list):
     products = {}
     for meaning, where in merged("hints").items():
         for rx, words in PRODUCT_WORDS:
-            if re.search(rx, meaning) and not any(w in cells for w in words):
+            if re.search(rx, meaning) and not any(w in cells or w in aside for w in words):
                 products[meaning.split(" (")[0].split(":")[0]] = where
     for label, where in merged("platform").items():
         for rx, words in PRODUCT_WORDS:
-            if re.search(rx, label) and not any(w in cells for w in words):
+            if re.search(rx, label) and not any(w in cells or w in aside for w in words):
                 products[label.split(" (")[0]] = set(list(where)[:3])
         if label.startswith("Runtime: "):
             name = label[9:].split(",")[0]
-            if not any(has_row(w) for w in RUNTIME_WORDS.get(name.split(" (")[0], [name.lower()])):
+            words = RUNTIME_WORDS.get(name.split(" (")[0], [name.lower()])
+            if not any(has_row(w) or re.search(r"(?<![\w-])" + re.escape(w) + r"(?![\w-])", aside) for w in words):
                 products[f"Runtime {name}"] = set(list(where)[:3])
     left.append(("Products and runtimes the code shows, cited in no row", "one row each (a product of a vendor that has several is "
                  "its own row: `pg_cron`, `Firebase Cloud Messaging`; the language the code runs on is a `runtime` row)", products))
@@ -962,16 +964,16 @@ def uncovered(text: str, surveys: list):
     simple = {}
     for s in surveys:
         for a in s["actions"]:
-            if not settled(a.split("@")[0]) and a.lower() not in {x.lower() for x in simple}:
+            if not (settled(a.split("@")[0]) or a.split("@")[0].lower() in table) and a.lower() not in {x.lower() for x in simple}:
                 simple[a] = {"GitHub Actions step: a `dev-tool` row"}
         for im in s["images"]:
             base = im.split("@")[0].rsplit(":", 1)[0].rsplit("/", 1)[-1]
             name = im.split("@")[0].rsplit(":", 1)[0].lower()
-            if "$" not in im and base and name not in aside and not any(
+            if "$" not in im and base and name not in aside and f"`{im.lower()}`" not in table and not any(
                     base.lower() in c and (":" in c or "image" in c or "docker" in c or "/" in c) for c in cells.split("\n")):
                 simple[im] = {"Docker image: a `software` row of its own, the image name in the Tool column (`python:3.12-slim (Docker image)`)"}
         for pl in s["expo_plugins"]:
-            if not pl.startswith(".") and not word(pl):
+            if not pl.startswith(".") and not word(pl) and pl.lower() not in aside:
                 simple[pl] = {"Expo config plugin: its package or the service behind it"}
     left.append(("CI steps, Docker images and config plugins with no row", "one row each", simple))
 
@@ -1095,6 +1097,116 @@ def package_rows(rows: list, surveys: list) -> list:
             continue
         files = ", ".join("`" + re.sub(r"[|`\r\n]+", " ", f) + "`" for f in e["files"][:2]) + (f" (+{len(e['files']) - 2})" if len(e["files"]) > 2 else "")
         value = {"tool": f"`{name}`", "type": "dev-tool" if e["dev"] else "library", "clues": files, "version": e["version"]}
+        added.append("| " + " | ".join(value.get(col, "") for col in header) + " |")
+    return added
+
+
+IMAGE_PRODUCTS = {  # the product a well-known Docker image runs: (Tool, Type)
+    "node": ("Node.js", "runtime"), "python": ("Python", "runtime"), "ruby": ("Ruby", "runtime"), "php": ("PHP", "runtime"),
+    "golang": ("Go", "runtime"), "rust": ("Rust", "runtime"), "denoland/deno": ("Deno", "runtime"), "oven/bun": ("Bun", "runtime"),
+    "postgres": ("PostgreSQL", "software"), "mysql": ("MySQL", "software"), "mariadb": ("MariaDB", "software"),
+    "mongo": ("MongoDB", "software"), "redis": ("Redis", "software"), "nginx": ("Nginx", "software"),
+    "traefik": ("Traefik", "software"), "caddy": ("Caddy", "software"), "n8nio/n8n": ("n8n", "software"),
+    "docker.n8n.io/n8nio/n8n": ("n8n", "software"), "alpine": ("Alpine Linux", "software"), "ubuntu": ("Ubuntu", "software"),
+    "debian": ("Debian", "software"), "minio/minio": ("MinIO", "software"), "rabbitmq": ("RabbitMQ", "software"),
+    "elasticsearch": ("Elasticsearch", "software"), "getmeili/meilisearch": ("Meilisearch", "software"),
+    "louislam/uptime-kuma": ("Uptime Kuma", "software"), "supabase/postgres": ("PostgreSQL", "software"),
+}
+SURE_FILES = [  # a file that names its tool without a doubt: (start of the survey's label, Tool, Type, what it does here)
+    ("Vercel", "Vercel", "platform", "Hosts and deploys the project"), ("Netlify", "Netlify", "platform", "Hosts and deploys the project"),
+    ("Cloudflare Workers", "Cloudflare Workers", "platform", "Runs the project's code at Cloudflare"),
+    ("Fly.io", "Fly.io", "platform", "Hosts and deploys the project"), ("Render", "Render", "platform", "Hosts and deploys the project"),
+    ("Railway", "Railway", "platform", "Hosts and deploys the project"), ("GitHub Actions", "GitHub Actions", "platform", "Runs the CI workflows"),
+    ("GitLab CI", "GitLab CI", "platform", "Runs the CI pipelines"), ("Codemagic", "Codemagic", "platform", "Builds the app in CI"),
+    ("Bitrise", "Bitrise", "platform", "Builds the app in CI"), ("fastlane", "fastlane", "dev-tool", "Automates builds and store uploads"),
+    ("Terraform", "Terraform", "dev-tool", "Describes the infrastructure as code"), ("Pulumi", "Pulumi", "dev-tool", "Describes the infrastructure as code"),
+    ("Docker", "Docker", "software", "Builds and runs the project's containers"),
+    ("Xcode", "Xcode", "dev-tool", "Builds the Apple app"),
+    ("App Store Connect", "App Store Connect", "platform", "Receives the iOS builds"),
+    ("Google Play Console", "Google Play Console", "platform", "Receives the Android builds"),
+    ("Apple Developer Program", "Apple Developer Program", "platform", "The account that signs the Apple app"),
+]
+RUNTIME_ROWS = {"Node.js": "Node.js", "Python": "Python", "Rust": "Rust", "Ruby": "Ruby", "PHP": "PHP", "Dart and Flutter": "Flutter",
+                "Go": "Go", ".NET": ".NET"}
+VERSION_FILES = {"Node.js": ("Node.js version",), "Python": ("Python version",), "Ruby": ("Ruby version",), "Rust": ("Rust version",),
+                 ".NET": (".NET SDK version",)}
+ENGINES = {"node": "Node.js", "python": "Python", "bun": "Bun", "deno": "Deno"}
+# A language with no package file of its own (scripts beside the app) still runs the project: three source files make its row.
+SOURCE_ROWS = {".py": ("Python", "Runs the project's Python scripts"), ".swift": ("Swift", "Language of the Apple app"),
+               ".kt": ("Kotlin", "Language of the Android app")}
+
+
+def sure_rows(rows: list, surveys: list, header: list) -> list:
+    """One table line for each tool a file of the project names without a doubt and no row holds yet: the runtime of
+    each ecosystem with the version a file gives, each Docker image under its product, the hosts and CI a config file
+    names. The survey reads those files itself, so the agent only has to look for what no file says."""
+    cells = "\n".join(c[h.index("tool")].lower() for _, c, h in rows)
+    whole = "\n".join(" | ".join(c) for _, c, h in rows).lower()
+
+    def has_row(x: str) -> bool:
+        return bool(re.search(r"(?<![\w@/.-])" + re.escape(x.lower()) + r"(?![\w/-])", cells))
+
+    def tick(files, n=2) -> str:
+        files = sorted(files)
+        return ", ".join("`" + re.sub(r"[|`\r\n]+", " ", f) + "`" for f in files[:n]) + (f" (+{len(files) - n})" if len(files) > n else "")
+
+    new = {}  # Tool -> [type, what it does here, clues, version]
+
+    def add(tool: str, kind: str, what: str, clues: str, version: str = "", words=()):
+        if any(has_row(w) for w in (tool, *words)) or re.search(r"[|`\r\n]", tool):
+            return
+        e = new.setdefault(tool, [kind, what, [], ""])
+        if clues and clues not in e[2]:
+            e[2].append(clues)
+        e[3] = e[3] or re.sub(r"[|`\r\n]+", " ", version).strip()
+
+    for s in surveys:
+        root, platform = s["root"], s["platform"]
+        engines = {ENGINES[n]: v for entries in s["pkgs"].values() for eco, n, v, scope in entries if scope == "engine" and n in ENGINES}
+        for label, where in platform.items():
+            if label.startswith("Runtime: "):
+                name = label[9:].split(",")[0].split(" (")[0]
+                if name not in RUNTIME_ROWS:
+                    continue  # Java or Kotlin: the agent says which
+                version = ""
+                for vl in VERSION_FILES.get(name, ()):
+                    for f in sorted(platform.get(vl, ())):
+                        version = version or (read(root / f).strip().splitlines() or [""])[0].strip().lstrip("v")[:20]
+                version = version or engines.get(name, "")
+                add(RUNTIME_ROWS[name], "runtime", "Runs the project's code", tick(where), version, RUNTIME_WORDS.get(name, ()))
+            m = re.match(r"Swift ([\d.]+) ", label)
+            if m:
+                add("Swift", "runtime", "Language of the Apple app", tick(where), m.group(1))
+            for start, tool, kind, what in SURE_FILES:
+                if label.startswith(start):
+                    add(tool, kind, what, tick(where))
+        by_ext = {}
+        for f in walk(root):
+            if f.suffix.lower() in SOURCE_ROWS:
+                by_ext.setdefault(f.suffix.lower(), []).append(rel(f, root))
+        for ext, files in sorted(by_ext.items()):
+            if len(files) >= 3:
+                tool, what = SOURCE_ROWS[ext]
+                add(tool, "runtime", what, f"{len(files)} `{ext}` files, such as " + tick(files), "", RUNTIME_WORDS.get(tool, ()))
+        for im in sorted(s["images"]):
+            if "$" in im or f"`{im.lower()}`" in whole:
+                continue
+            name, _, tag = im.split("@")[0].partition(":")
+            if tag in ("local", "dev") or squash(root.name) in squash(name):
+                continue  # an image the project builds itself
+            tool, kind = IMAGE_PRODUCTS.get(name.lower()) or IMAGE_PRODUCTS.get(name.lower().removeprefix("docker.io/").removeprefix("library/")) or (f"{name} (Docker image)", "software")
+            v = re.match(r"v?(\d[\d.]*)", tag)
+            words = RUNTIME_WORDS.get(tool, ()) if kind == "runtime" else ()
+            if any(has_row(w) for w in (tool, *words)):
+                continue  # the product has its row: the image is one more clue for the agent to add to it
+            add(tool, kind, "Runs the project's code" if kind == "runtime" else "Docker image the project runs", f"`{im}` (Docker image)", v.group(1) if v else "")
+        if s["actions"] and "GitHub Actions" in new:
+            acts = sorted({a.split("@")[0] for a in s["actions"]})
+            new["GitHub Actions"][2].append(", ".join(f"`{a}`" for a in acts[:40]))
+    added = []
+    for tool in sorted(new, key=str.lower):
+        kind, what, clues, version = new[tool]
+        value = {"tool": tool, "type": kind, "what it does here": what, "clues": ", ".join(clues), "version": version}
         added.append("| " + " | ".join(value.get(col, "") for col in header) + " |")
     return added
 
@@ -1235,6 +1347,68 @@ def versus(have: str, fixed: list) -> str:
     return f"{have} is at or above the fixed version {shown}: likely not affected (confirm in the lock file)"
 
 
+PRE = ("alpha", "beta", "rc", "cr", "ea", "m", "milestone", "canary", "pre", "preview", "dev", "next", "nightly", "snapshot",
+       "a", "b")  # Maven 2.0.0-M1, 1.0-cr1, Java 21-ea
+
+
+def vkey(v: str):
+    """A version to compare: (numbers, rank, suffix). A pre-release (16.5.0-canary.3) comes before its release,
+    a post-release (10.6p2, 1.1.1zk, 4.2.20.Final) after it. None when it is not a version."""
+    m = re.match(r"^v?(\d+(?:\.\d+)*)(.*)$", str(v or "").strip())
+    if not m:
+        return None
+    nums = tuple(int(x) for x in m.group(1).split("."))
+    rest = m.group(2).lstrip(".-_+")
+    word = re.match(r"[A-Za-z]+", rest)
+    rank = 1 if not rest else 0 if word and word.group(0).lower() in PRE else 2
+    parts = tuple((0, int(x), "") if x.isdigit() else (1, 0, x.lower()) for x in re.findall(r"\d+|[A-Za-z]+", rest))
+    return nums, rank, parts
+
+
+def vcmp(a, b) -> int:
+    n = max(len(a[0]), len(b[0]))
+    x, y = (a[0] + (0,) * (n - len(a[0])), a[1], a[2]), (b[0] + (0,) * (n - len(b[0])), b[1], b[2])
+    return (x > y) - (x < y)
+
+
+def in_range(have: str, rng: str):
+    """Is this version in one affected range of a sheet (">= 7.0.0, < 7.30.4")? None when it cannot tell.
+    A stable 16.2.1 is never hit by a flaw of the 16.5.0 canaries. A pre-release inside a range that names no
+    pre-release of its numbers (2.0.0-rc1 against "< 2.0.0") gives None: the semver rule says out, the code may not."""
+    h = vkey(have)
+    if not h:
+        return None
+    bounds = []
+    for part in str(rng or "").split(","):
+        m = re.match(r"^\s*(<=|>=|<|>|=)\s*(\S+)\s*$", part)
+        k = vkey(m.group(2)) if m else None
+        if not k:
+            return None
+        bounds.append((m.group(1), k))
+    ok = {"<": lambda c: c < 0, "<=": lambda c: c <= 0, ">": lambda c: c > 0, ">=": lambda c: c >= 0, "=": lambda c: c == 0}
+    inside = all(ok[op](vcmp(h, k)) for op, k in bounds)
+    if inside and h[1] == 0 and not any(k[1] == 0 and k[0] == h[0] for _, k in bounds):
+        return None  # a 2.0.0-rc1 against "< 2.0.0": out by the semver rule, but likely carries the flaw: compare by hand
+    return inside
+
+
+def versus_product(have: str, p: dict) -> str:
+    """The row's version against the ranges of one product of the sheet: a hint the agent confirms in the lock file."""
+    if not vkey(have):
+        return "no version in the list: read it in the lock file"
+    if not p.get("touchees"):
+        return f"{have}: the sheet gives no affected range for {p.get('nom')}, compare with the fixed versions"
+    hits = [in_range(have, r) for r in p["touchees"]]
+    if any(hits):
+        fix = [f for f in p.get("corrigees") or [] if vkey(f) and vcmp(vkey(f), vkey(have)) > 0]
+        fix = min(fix, key=cmp_to_key(lambda a, b: vcmp(vkey(a), vkey(b)))) if fix else None  # 7.30 == 7.30.0
+        return f"{have} is IN an affected range of {p.get('nom')}: likely affected" + (f", fixed in {fix}" if fix else "") + \
+            (f" (only if: {p['condition']})" if p.get("condition") else "") + " (confirm in the lock file)"
+    if None in hits:
+        return f"{have}: cannot compare with {', '.join(p['touchees'])}: compare by hand"
+    return f"{have} is outside every affected range of {p.get('nom')}: likely not affected (confirm in the lock file)"
+
+
 def answer_of(path: Path) -> dict:
     try:
         d = json.loads(path.read_text("utf-8", "replace"))
@@ -1313,25 +1487,43 @@ def alerts(md: Path, answer: Path):
         out(f"- What happened: {f.get('resume') or ''}")
         out(f"- Who is affected: {qc.get('resume') or ''}")
         vt, vc = qc.get("versions_touchees") or [], qc.get("versions_corrigees") or []
-        out(f"- Affected versions: {', '.join(map(str, vt)) or 'not given'} · fixed in: {', '.join(map(str, vc)) or 'not given'}")
+        prods = [p for p in qc.get("produits") or [] if isinstance(p, dict) and p.get("nom")]
+        for p in prods:  # the exact product hit and its ranges (sheets since 05/12/2026)
+            if p.get("registre") == "service-en-ligne":
+                out(f"- Product hit: {p['nom']} (online service run by the vendor: no version on your side, nothing to update)")
+                continue
+            out(f"- Product hit: `{p['nom']}` ({p.get('registre')}) · affected: {', '.join(p.get('touchees') or []) or 'not given'}"
+                f" · fixed in: {', '.join(p.get('corrigees') or []) or 'not given'}"
+                + (f" · only if: {p['condition']}" if p.get("condition") else ""))
+            if p.get("registre") in ("logiciel", "docker"):  # a program on a server or a computer: its version is not in the code
+                out("  - Its version is not in the code: read it where it runs" + (f" ({p['lire_version']})" if p.get("lire_version") else "")
+                    + ". Never open a file of secrets or log in to a server for this: ask the human for the version if you cannot read it.")
+            elif p.get("lire_version"):
+                out(f"  - Read your version: {p['lire_version']}")
+        if not prods:
+            out(f"- Affected versions: {', '.join(map(str, vt)) or 'not given'} · fixed in: {', '.join(map(str, vc)) or 'not given'}")
         mine = by_slug.get(str(svc.get("slug") or "").lower(), [])
         if mine:
             # A service with many rows (every expo-* package): the rows the sheet names first, then a few others
             said = " ".join(str(x) for x in (f.get("titre"), f.get("resume"), qc.get("resume"), qc.get("comment_verifier"),
                                              f.get("que_faire"))).lower()
-            named = lambda r: r[0].strip("` ").lower() in said  # noqa: E731
+            exact = {str(p["nom"]).lower(): p for p in prods}
+            named = lambda r: r[0].strip("` ").lower() in exact or (not prods and r[0].strip("` ").lower() in said)  # noqa: E731
             shown = [r for r in mine if named(r)] + [r for r in mine if not named(r)]
             shown = shown[:max(6, sum(map(named, mine)))]
             out("- Your rows for this service (Tool · Version · Clues):")
             for r in shown:  # versions compared only on the rows the sheet names: another package has other numbers
                 tool, version, clues = r
-                hint = f" -> {versus(version, vc)}" if version and vc and named(r) else ""
+                p = exact.get(tool.strip("` ").lower())
+                hint = (f" -> {versus_product(version, p)}" if version and p and p.get("registre") not in ("logiciel", "service-en-ligne")
+                        else f" -> {versus(version, vc)}" if version and vc and named(r) and not prods else "")
                 out(f"  - {tool} · {version or 'no version'} · {clues}{hint}")
             if len(mine) > len(shown):
                 out(f"  - and {len(mine) - len(shown)} other rows of this service, not named by the sheet")
             if not any(map(named, mine)):
-                out("  - None of your rows is named by the sheet: search the project for the package or feature it names. "
-                    "Not in the project: `non_concerne`.")
+                out("  - None of your rows is the product the sheet names: search the project for "
+                    + (", ".join(f"`{p['nom']}`" for p in prods) if prods else "the package or feature it names")
+                    + ". Not in the project: `non_concerne`.")
         else:
             out("- No row of your list carries this slug: find which tool of the project it is about.")
         for c in qc.get("comment_verifier") or []:

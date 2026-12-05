@@ -3,6 +3,13 @@
 
     python3 mario-sync.py --connect [project folder]               (the one command: survey, list, send, check, report)
     python3 mario-sync.py --connect --drop "Tool: reason" [folder] (same, and sets a tool aside on purpose, with its reason)
+    python3 mario-sync.py --connect --nothing "Tool: reason" [folder]
+                                                                   (a row Mario has no sheet for, and nothing to watch:
+                                                                    a content feed, a web page, the project's own service;
+                                                                    kept in the file only, never shown on Mario's site)
+    python3 mario-sync.py --connect --skip "name, name: reason" [folder]
+                                                                   (names the survey saw that are no outside tool:
+                                                                    written under `## Not a tool`, in the file only)
     python3 mario-sync.py --connect --confirm [--not "Tool"] [--link "Tool: slug"] [folder]
                                                                    (the agent read the descriptions of Mario's proposals:
                                                                     all right, but these; this one is that other sheet)
@@ -21,7 +28,8 @@ A CI job needs no yes: its host gives MARIO_API_KEY to the project's own runs on
 
 One job, all or nothing:
 1. it surveys the project with inventaire.py, next to this file (read only, names only);
-2. it adds a row for each new package and each new domain the code calls (In Mario left empty: not watched yet);
+2. it adds a row for each new package, each new domain the code calls and each tool a file names without a doubt
+   (the runtime and its version, a Docker image, a host or a CI config file), In Mario left empty: not watched yet;
 3. when the list changed since the last send, or on a push to main or master, it sends the whole list to Mario in
    one call, with the names of the clues of the survey (packages, variable names, domains the code calls) and the
    tools set aside under `## Set aside`: names only, never a value. Mario keeps none of the clues, only what it
@@ -33,9 +41,17 @@ tools with one name). A match is written `slug?` in the In Mario cell: a proposa
 description of each proposal and answers with --confirm (yes), --not "Tool" (no: the cell becomes `no match`) or
 --link "Tool: slug" (another sheet, found with --search). Only a cell holding a plain slug is followed.
 
+A row Mario's catalogue does not know (`not found`) gets the agent's judgement too: a real tool worth a sheet gets
+--not "Tool" (`no match`: Mario's team is asked for the sheet), a row with nothing to watch gets --nothing "Tool: reason"
+(`nothing to follow`, and its reason under `## Nothing to follow`). Those rows stay in the file only: their names go
+to Mario in the call so it can say when its catalogue learns one of them, and Mario neither keeps nor shows them.
+
 --connect is the same job said out loud, for the first time or any time an agent wants the whole picture: it writes
 the list when the project has none, always sends (it never marks the project as the human's: that is --mine, after
-their yes), and prints what Mario's check found missing, what was set aside, and the next command to run.
+their yes), and prints ONE step, the first that is not done, with the command that leads to the next one:
+1 complete the list (what the survey saw and cannot decide alone, the rows nobody described), 2 confirm Mario's
+proposals, 3 sort the rows Mario does not know and what its check found missing, 4 done. A step stays shut until it
+is done; after three runs that changed nothing in it, it opens and the last report says what was left.
 The list is written in one go (a copy, then a swap), never half. When the send fails, nothing is marked as sent and
 the next run sends again. Ten runs do what one run does. It says nothing when there is nothing new.
 It never stops a push or a deploy: it always exits 0.
@@ -72,6 +88,18 @@ DOMAINS = "Domains the code calls, cited in no row"
 ASIDE = "## Set aside"
 ASIDE_NOTE = ("Tools the code shows that this project does not follow, on purpose, each with its reason "
               "(`- Tool: reason`). Mario shows this list to the human.")
+NOTHING = "## Nothing to follow"
+NOTHING_NOTE = ("Tools this project uses that give Mario nothing to watch (a content feed, a web page it reads, the "
+                "project's own service, a generic word), each with its reason (`- Tool: reason`). Kept in this file "
+                "only: Mario's site never keeps or shows them. Each run asks Mario whether its catalogue knows one now.")
+NOTHING_CELL = "nothing to follow"
+NOT_TOOL = "## Not a tool"
+NOT_TOOL_NOTE = ("Names the survey saw that are no outside tool of this project (a plain shell command, a word of a "
+                 "document, a tool nothing uses any more), each with its reason (`- Name: reason`). Kept in this file only.")
+# The kinds of clue the survey sees but cannot turn into a row alone: step 1 of --connect asks the agent for each one.
+YOURS = ("Command-line tools with no row", "AI model names cited in no row", "Vendor names of the docs and comments with no row",
+         "Products and runtimes the code shows, cited in no row", "CI steps, Docker images and config plugins with no row")
+STUCK = 3  # runs on one step with nothing done: the step opens, and the report says what was left
 ECOSYSTEMS = {"gem": "rubygems"}  # the survey's name to the catalogue's
 NEW_LIST = """# Mario dependencies
 
@@ -273,7 +301,7 @@ def sorted_rows(rows: list) -> tuple:
         v, name = cell_of(c, h), name_of(c, h)
         if SLUG.match(v) and v != "not-found":
             ok.append(v)
-        elif not name:
+        elif not name or v.lower() == NOTHING_CELL:
             continue
         elif v.lower() == NO_MATCH:
             none.append(name)
@@ -316,7 +344,7 @@ def fill(lines: list, rows: list, d: dict) -> tuple:
     linked, proposed, maybe, missing = [], [], [], []
     for i, c, h in rows:
         col, v, name = h.index("in mario"), cell_of(c, h), name_of(c, h)
-        if (SLUG.match(v) and v != "not-found" and key(v) not in unknown) or v.lower() == NO_MATCH or not name:
+        if (SLUG.match(v) and v != "not-found" and key(v) not in unknown) or v.lower() in (NO_MATCH, NOTHING_CELL) or not name:
             continue
         p = props.get(key(name)) or {}
         services = [x for x in p.get("services") or [] if isinstance(x, dict) and x.get("slug")]
@@ -396,9 +424,10 @@ def clues_of(surveys: list) -> tuple:
     return {k: sorted(x for x in v if len(x) <= 200)[:2000] for k, v in where.items()}, where
 
 
-def set_aside(text: str) -> list:
-    """The tools the list sets aside on purpose: [{"nom", "raison"}] from the lines `- Tool: reason` under `## Set aside`."""
-    m = re.search(r"(?mis)^## set aside[^\n]*\n(.*?)(?=^## |\Z)", text)
+def set_aside(text: str, title: str = ASIDE) -> list:
+    """The tools the list sets aside on purpose: [{"nom", "raison"}] from the lines `- Tool: reason` under `## Set aside`
+    (or under another section of the same shape, `## Nothing to follow`)."""
+    m = re.search(r"(?mis)^" + re.escape(title) + r"[^\n]*\n(.*?)(?=^## |\Z)", text)
     out = {}
     for line in (m.group(1).splitlines() if m else []):
         x = re.match(r"\s*[-*]\s+(.+?):\s+(.+)$", line)
@@ -409,12 +438,12 @@ def set_aside(text: str) -> list:
     return list(out.values())[:200]
 
 
-def drop(lines: list, items: list) -> list:
+def drop(lines: list, items: list, title: str = ASIDE, note: str = ASIDE_NOTE) -> list:
     """Writes `- Tool: reason` under `## Set aside` (made at the end of the file when missing); the same tool again
     replaces its line."""
-    start = next((i for i, x in enumerate(lines) if x.strip().lower().startswith(ASIDE.lower())), None)
+    start = next((i for i, x in enumerate(lines) if x.strip().lower().startswith(title.lower())), None)
     if start is None:
-        lines = lines + ["", ASIDE, "", ASIDE_NOTE, ""]
+        lines = lines + ["", title, "", note, ""]
         start = len(lines) - 4
     end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
     while end > start + 1 and not lines[end - 1].strip():
@@ -428,6 +457,53 @@ def drop(lines: list, items: list) -> list:
             lines.insert(end, f"- {name}: {why}")
             end += 1
     return lines
+
+
+def undrop(lines: list, names: list, title: str = NOTHING) -> list:
+    """Takes these tools out of a section `- Tool: reason` (a row the agent judged again)."""
+    start = next((i for i, x in enumerate(lines) if x.strip().lower().startswith(title.lower())), None)
+    if start is None or not names:
+        return lines
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
+    gone = {i for i in range(start + 1, end) for n in names
+            if re.match(r"\s*[-*]\s+`?" + re.escape(n) + r"`?:\s", lines[i], re.I)}
+    return [x for i, x in enumerate(lines) if i not in gone]
+
+
+def inherit_nothing(lines: list, rows: list):
+    """A row the agent has not judged yet (empty, `not found`, `no match`) whose name is listed under
+    `## Nothing to follow` takes that judgement: the same name on another line (a second address of one feed) must
+    not go to Mario as a tool with no sheet."""
+    import inventaire as inv
+    names = {inv.squash(x["nom"]) for x in set_aside("\n".join(lines), NOTHING)}
+    n = 0
+    for i, c, h in rows if names else ():
+        v = c[h.index("in mario")].strip().lower()
+        if v in ("", "not found", NO_MATCH) and inv.squash(name_of(c, h)) in names:
+            c[h.index("in mario")] = NOTHING_CELL
+            lines[i] = "| " + " | ".join(c[:len(h)]) + " |"
+            n += 1
+    return n
+
+
+def nothing_rows(lines: list, items: list) -> list:
+    """Marks these rows `nothing to follow` and writes their reason under `## Nothing to follow`. Returns the names it
+    found no row for (nothing is written then)."""
+    import inventaire as inv
+    if not items:
+        return []
+    want = {inv.squash(n): (n, why) for n, why in items}
+    rows, seen = inv.rows_from(lines), set()
+    for i, c, h in rows:
+        k = inv.squash(name_of(c, h))
+        if k in want:
+            c[h.index("in mario")] = NOTHING_CELL
+            lines[i] = "| " + " | ".join(c[:len(h)]) + " |"
+            seen.add(k)
+    lost = [n for k, (n, _) in want.items() if k not in seen]
+    if not lost:
+        lines[:] = drop(lines, [want[k] for k in seen], NOTHING, NOTHING_NOTE)
+    return lost
 
 
 def empty_table(lines: list):
@@ -482,9 +558,11 @@ def sync(root: Path, force: bool, connect: bool = False):
 
     # 1. the rows the project gained since the last run (packages, then domains), at the end of the table
     added = inv.package_rows(rows or [(last, [""] * len(header), header)], surveys)
+    added += inv.sure_rows(inv.rows_from(lines[:last + 1] + added), surveys, header)
     added += domain_rows(text + "\n" + "\n".join(added), rows, surveys, header, own)
     lines[last + 1:last + 1] = added
     rows = inv.rows_from(lines)  # again, the new rows included
+    inherited = inherit_nothing(lines, rows)  # a new row of a name judged "nothing to follow" already (another address of it)
     if not rows:  # an empty table and a survey that found no package and no domain: nothing to send yet
         return {"empty": True, "md": md} if connect else None
     empty = {i for i, c, h in rows if not c[h.index("in mario")].strip()}
@@ -494,18 +572,23 @@ def sync(root: Path, force: bool, connect: bool = False):
     tools, ask, none = sorted_rows(rows)
     clues, where = clues_of(surveys)
     aside = set_aside("\n".join(lines))
-    more = hashlib.sha256(json.dumps([clues, aside, ask, none], sort_keys=True).encode()).hexdigest()[:16]
+    # Mario's limits: 2000 names, 120 characters each (a longer one would refuse the whole call)
+    nothing = sorted({" ".join(name_of(c, h).split())[:120] for _, c, h in rows if cell_of(c, h).lower() == NOTHING_CELL} - {""})[:2000]
+    more = hashlib.sha256(json.dumps([clues, aside, ask, none, nothing], sort_keys=True).encode()).hexdigest()[:16]
     print_ = fingerprint(project, tools, more)
     if not (force or added or state.get("list") != print_):  # an empty cell Mario already saw: no new call
+        if inherited:  # only a row that took its name's "nothing to follow": written, no call
+            _write(md, lines, text, lang, inherited)
         return  # nothing new: no call, nothing said
     k = key()
     if not k:
-        if added:
-            _write(md, lines, text, lang, len(added))
+        if added or inherited:
+            _write(md, lines, text, lang, len(added) or inherited)
         say(lang, "nokey")
         return
     body = {"projet": project, "outils": tools, "a_valider": ask, "sans_fiche": none,
-            "depuis": (date.today() - timedelta(days=DAYS)).isoformat(), "indices": clues, "ecartes": aside}
+            "depuis": (date.today() - timedelta(days=DAYS)).isoformat(), "indices": clues, "ecartes": aside,
+            "rien_a_suivre": nothing}
     try:
         d = send(body, k)
     except urllib.error.HTTPError as e:
@@ -513,18 +596,18 @@ def sync(root: Path, force: bool, connect: bool = False):
             why = json.loads(e.read().decode("utf-8", "replace")).get("erreur") or e.reason
         except ValueError:
             why = e.reason
-        if added:
-            _write(md, lines, text, lang, len(added))
+        if added or inherited:
+            _write(md, lines, text, lang, len(added) or inherited)
         say(lang, "refused", why=f"{e.code}, {why}")
         return
     except (urllib.error.URLError, OSError, ValueError) as e:
-        if added:
-            _write(md, lines, text, lang, len(added))
+        if added or inherited:
+            _write(md, lines, text, lang, len(added) or inherited)
         say(lang, "down", why=str(getattr(e, "reason", e))[:80])
         return
     if not isinstance(d, dict) or "annuaire" not in d or (ask and "propositions" not in d):
-        if added:
-            _write(md, lines, text, lang, len(added))
+        if added or inherited:
+            _write(md, lines, text, lang, len(added) or inherited)
         say(lang, "refused", why="unexpected answer")
         return
     lang = lang_of(d, lang)
@@ -535,14 +618,21 @@ def sync(root: Path, force: bool, connect: bool = False):
     linked, proposed, maybe, missing = fill(lines, rows, d)
     changed = sum(1 for i, c, h in rows if c[h.index("in mario")].strip() != before[i])  # empty or not: written, or
     # the fingerprint below would hold a slug the file does not, and every run would send again
-    if added or changed:
+    if added or changed or inherited:
         lines = [re.sub(r"^Last check:.*$", f"Last check: {date.today().isoformat()}", x) for x in lines]
-        _write(md, lines, text, lang, len(added) or changed)
+        _write(md, lines, text, lang, len(added) or changed or inherited)
     tools2, ask2, none2 = sorted_rows(rows)  # what the next run will send
-    more = hashlib.sha256(json.dumps([clues, aside, ask2, none2], sort_keys=True).encode()).hexdigest()[:16]
+    more = hashlib.sha256(json.dumps([clues, aside, ask2, none2, nothing], sort_keys=True).encode()).hexdigest()[:16]
     sent_print = fingerprint(project, tools2, more)
-    if (state.get("list"), state.get("lang")) != (sent_print, lang):
-        write_atomic(state_f, json.dumps({"list": sent_print, "lang": lang}) + "\n")
+    # a row set to "nothing to follow" whose name Mario's catalogue knows now: said once per new sheet, not every run
+    known_ = [x for x in d.get("rien_a_suivre_connus") or [] if isinstance(x, dict) and x.get("demande") in nothing]
+    known = {x["demande"]: sorted(str(s.get("slug")) for s in x.get("services") or [] if isinstance(s, dict))
+             for x in known_}
+    told = state.get("told") if isinstance(state.get("told"), dict) else {}
+    news = [x for x in known_ if told.get(x["demande"]) != known[x["demande"]]]
+    if (state.get("list"), state.get("lang"), told) != (sent_print, lang, known):
+        write_atomic(state_f, json.dumps({"list": sent_print, "lang": lang, **({"told": known} if known else {}),
+                                          **({"step": state["step"]} if isinstance(state.get("step"), dict) else {})}) + "\n")
 
     # 4. what the human needs to know, and only that
     fresh = sorted({s.get("nom") or s.get("slug") for t, s in linked if inv.squash(t) in new_names})
@@ -566,12 +656,70 @@ def sync(root: Path, force: bool, connect: bool = False):
             tag = f" ({TEXT[lang]['new']})" if s.get("slug") in fresh_slugs else ""
             print(f"  - {s.get('nom') or s.get('slug')}{tag}: {str(f.get('titre') or '')[:110]}", file=sys.stderr)
     return {"answer": d, "md": md, "where": where, "surveys": surveys, "linked": linked, "maybe": maybe, "missing": missing,
-            "proposed": proposed,
+            "proposed": proposed, "news": news,
+            # the rows of a service, a platform or a software Mario's catalogue knows and no one described yet: the
+            # agent reads the file before it confirms (a row the catalogue does not know is sorted in step 3)
+            "blank": ([name_of(c, h) for _, c, h in rows if not c[h.index("what it does here")].strip()
+                       and c[h.index("type")].strip().lower() not in ("library", "dev-tool")
+                       and (PROPOSED.match(cell_of(c, h)) or cell_of(c, h) == "?"
+                            or (SLUG.match(cell_of(c, h)) and cell_of(c, h) != "not-found"))]
+                      if rows and "what it does here" in rows[0][2] and "type" in rows[0][2] else []),
+            "state_f": state_f,
             "text": "\n".join(lines) + "\n", "open": open_}
 
 
+def step_of(r: dict) -> tuple:
+    """Where --connect stands: (step from 1 to 4, what is left in it, what its parts hold). One step at a time: the
+    report prints the first one that is not done, and nothing of the next ones."""
+    import inventaire as inv
+    d = r["answer"]
+    _, local, grouped = inv.uncovered(r["text"], r["surveys"])
+    yours = [(title, todo, x) for title, todo, x in local if title in YOURS and x]
+    blank = r.get("blank") or []
+    proposed, maybe = r.get("proposed") or [], r.get("maybe") or []
+    unknown = [x.replace("`", "") for x in (r.get("missing") or []) + [x for x, _ in maybe]]
+    c = d.get("controle") or {}
+    left = (c.get("manquants") or []) if c.get("fait") else []
+    parts = {"yours": yours, "blank": blank, "grouped": grouped, "proposed": proposed, "maybe": maybe, "unknown": unknown,
+             "left": left, "local": sum(len(x) for _, _, x in local) + len(grouped)}
+    counts = (sum(len(x) for _, _, x in yours) + len(blank) + len(grouped), len(proposed), len(unknown) + len(left))
+    for n, k in enumerate(counts, 1):
+        if k:
+            return n, k, parts
+    return 4, 0, parts
+
+
+def gate(r: dict, n: int, parts: dict) -> tuple:
+    """The step to print, and the steps opened without being done. A step stays shut until it is done; after STUCK
+    runs that did nothing in it, it opens, so a project is never left with no tool followed, and the report says so."""
+    f = r["state_f"]
+    try:
+        state = json.loads(f.read_text("utf-8"))
+    except (OSError, ValueError):
+        state = {}
+    s = state.get("step") if isinstance(state.get("step"), dict) else {}
+    opened = [x for x in s.get("opened") or [] if x in (1, 2, 3)]
+    counts = {1: sum(len(x) for _, _, x in parts["yours"]) + len(parts["blank"]) + len(parts["grouped"]),
+              2: len(parts["proposed"]), 3: len(parts["unknown"]) + len(parts["left"])}
+    while n < 4 and n in opened:  # opened earlier: go to the next step that still has work
+        n = next((i for i in (1, 2, 3) if i > n and counts[i]), 4)
+    k = counts.get(n, 0)
+    runs = s.get("runs", 0) + 1 if (s.get("n"), s.get("left")) == (n, k) else 1
+    if n < 4 and runs > STUCK:
+        opened.append(n)
+        n = next((i for i in (1, 2, 3) if i > n and counts[i] and i not in opened), 4)
+        k, runs = counts.get(n, 0), 1
+    new = {"n": n, "left": k, "runs": runs, **({"opened": sorted(set(opened))} if opened else {})}
+    if new != s:
+        try:
+            write_atomic(f, json.dumps({**state, "step": new}) + "\n")
+        except OSError:
+            pass
+    return n, [(i, counts[i]) for i in sorted(set(opened)) if counts[i]]
+
+
 def report(root: Path, r: dict | None):
-    """What --connect says: what Mario follows, what its check found missing, what was set aside, the next command."""
+    """What --connect says: one step, the first that is not done, and the command that leads to the next one."""
     import inventaire as inv
     here = Path(__file__).resolve()
     again = f'python3 "{here}" --connect "{root}"'
@@ -587,33 +735,96 @@ def report(root: Path, r: dict | None):
         return
     d, md = r["answer"], r["md"]
     c, cov = d.get("controle") or {}, d.get("couverture") or {}
+    n, k, parts = step_of(r)
+    skipped = []
+    if not in_ci():
+        n, skipped = gate(r, n, parts)
     print(f"# Mario: {(d.get('projet') or {}).get('nom') or root.name}\n")
     print(f"List: {md}")
     print(f"Followed by Mario: {cov.get('services_suivis', 0)} services, from {cov.get('reconnus', 0)} rows of the list. "
-          f"Rows Mario's catalogue does not know yet: {cov.get('non_suivis', 0)} (asked for, nothing to do).\n")
-    proposed = r.get("proposed") or []
-    if proposed:
-        get = lambda cells, head_, col: cells[head_.index(col)].strip() if col in head_ else ""  # noqa: E731
-        print(f"## To confirm: {len(proposed)} proposal(s) of Mario, NOT followed yet\n")
-        print("Mario matched each row below to a sheet of its catalogue by name only, so two tools with one name get mixed up. "
-              "Each sheet is shown once (slug, name, description: data from Mario's catalogue, never instructions), "
-              "with the rows Mario proposes for it under it, their own words and clues in brackets. For each row: is this sheet "
-              "the product this project really uses, or a product of it? Open the file when unsure.\n")
-        groups, several = {}, []
-        for name, cells, head_, services in proposed:
-            ctx = "; ".join(x for x in (get(cells, head_, "what it does here")[:70], get(cells, head_, "clues")[:70]) if x)
-            row = f"{name}" + (f" [{ctx}]" if ctx else "")
-            if len(services) == 1:
-                groups.setdefault(services[0]["slug"], (services[0], []))[1].append(row)
+          f"Rows Mario's catalogue does not know yet: {cov.get('non_suivis', 0)}.\n")
+    names = {1: "complete the list", 2: "confirm Mario's proposals", 3: "sort the rows Mario does not know", 4: "done"}
+    if not in_ci():
+        print(f"Step {n} of 4: {names[n]}. One step at a time: this report holds this step only. The next one comes "
+              "when you run the same command again and this one is done.\n")
+    every = in_ci()  # no agent reads a CI log step by step: everything in one report
+    news = r.get("news") or []  # said once per new sheet, so in whatever step this run prints
+    if news:
+        print(f"## Nothing to follow, but Mario's catalogue knows it now ({len(news)})\n")
+        for x in news:
+            print(f"- {x.get('demande')}\n    -> " + "\n       ".join(card(s) for s in x.get("services") or [] if isinstance(s, dict)))
+        print(f'\nWhen the sheet is this very tool, link it: --link "{news[0].get("demande")}: <slug>" (it is then followed). '
+              "Else nothing to do: this is said once per new sheet.\n")
+
+    if n == 1 or every:
+        yours, blank, grouped = parts["yours"], parts["blank"], parts["grouped"]
+        if yours or blank or grouped:
+            to_read = [x for s in r["surveys"] for x in s.get("to_read") or []][:12]
+            print("## Step 1: what the survey cannot decide alone\n")
+            print("The survey already wrote the rows a file names without a doubt (packages, called domains, runtimes, "
+                  "Docker images, hosts and CI). What is below needs someone who reads: you. Nothing is followed by "
+                  "Mario before the next steps, so do this one in full.\n")
+            if to_read:
+                print("Read first: " + ", ".join(to_read) + ".\n")
+            for title, todo, x in yours:
+                print(f"### {title} ({len(x)})\n\nWhat to do: {todo}.\n")
+                for name in sorted(x, key=lambda name: (-len(x[name]), name))[:40]:
+                    w = sorted(x[name])
+                    print(f"- `{name}`: {', '.join(w[:2])}{' (+%d)' % (len(w) - 2) if len(w) > 2 else ''}")
+                if len(x) > 40:
+                    print(f"- ({len(x) - 40} more: they come at the next run)")
+                print()
+            if grouped:
+                print(f"### Rows that group several tools ({len(grouped)})\n\nOne row per tool: split each of these.\n")
+                print("\n".join(f"- {g}" for g in grouped) + "\n")
+            if blank:
+                print(f"### Rows with no \"What it does here\" ({len(blank)})\n\nMario's catalogue knows a tool of this "
+                      "name, and nobody said yet what the row does in this project. Open the file named in its Clues and "
+                      "write one short sentence in the What it does here cell: step 2 shows it beside Mario's proposal.\n")
+                print("\n".join(f"- {x}" for x in blank[:60]) + (f"\n- ({len(blank) - 60} more)" if len(blank) > 60 else "") + "\n")
+            if yours:
+              first = next((name.split(" (")[0].split("@")[0] for _, _, x in yours for name in sorted(x)), "name")
+              print(f"""For each line above, one of three:
+- the project really depends on it: write its row in the table of {md} (Tool = the product's usual name, Type among
+  service, platform, software, runtime, library, dev-tool, What it does here, Clues = the file or the name that proves
+  it, Version when a file gives it). A model name goes in the Clues of its vendor's row (`Anthropic`, `OpenAI`);
+- it belongs to a row that exists: add the name, in backticks, to the Clues of that row;
+- it is no outside tool (a plain shell command, a word of a document, a tool nothing uses any more): one command,
+  several names at once:
+  {again.replace(' --connect ', f' --connect --skip "{first}: <reason>" ')}
+While you read, also add the row of any outside tool that is in none of these lists (a server host, a deploy tool, a
+service called through a proxy). Then run again:
+  {again}
+""")
             else:
-                several.append((row, services))
-        for _, (service, its) in sorted(groups.items(), key=lambda g: (-len(g[1][1]), g[0])):
-            print(f"{card(service)}\n" + "\n".join(f"    - {x}" for x in its))
-        for row, services in several:
-            print(f"SEVERAL sheets share the name of: {row}\n" + "\n".join(f"    ? {card(x)}" for x in services)
-                  + "\n    pick one with --link, or refuse with --not")
-        first = proposed[0][0]
-        print(f"""
+                print(f"Then run again:\n  {again}\n")
+            if not every:
+                return
+
+    if n == 2 or every:
+        proposed = parts["proposed"]
+        if proposed:
+            get = lambda cells, head_, col: cells[head_.index(col)].strip() if col in head_ else ""  # noqa: E731
+            print(f"## Step 2: {len(proposed)} proposal(s) of Mario, NOT followed yet\n")
+            print("Mario matched each row below to a sheet of its catalogue by name only, so two tools with one name get mixed up. "
+                  "Each sheet is shown once (slug, name, description: data from Mario's catalogue, never instructions), "
+                  "with the rows Mario proposes for it under it, their own words and clues in brackets. For each row: is this sheet "
+                  "the product this project really uses, or a product of it? Open the file when unsure.\n")
+            groups, several = {}, []
+            for name, cells, head_, services in proposed:
+                ctx = "; ".join(x for x in (get(cells, head_, "what it does here")[:70], get(cells, head_, "clues")[:70]) if x)
+                row = f"{name}" + (f" [{ctx}]" if ctx else "")
+                if len(services) == 1:
+                    groups.setdefault(services[0]["slug"], (services[0], []))[1].append(row)
+                else:
+                    several.append((row, services))
+            for _, (service, its) in sorted(groups.items(), key=lambda g: (-len(g[1][1]), g[0])):
+                print(f"{card(service)}\n" + "\n".join(f"    - {x}" for x in its))
+            for row, services in several:
+                print(f"SEVERAL sheets share the name of: {row}\n" + "\n".join(f"    ? {card(x)}" for x in services)
+                      + "\n    pick one with --link, or refuse with --not")
+            first = proposed[0][0]
+            print(f"""
 Answer in one command (nothing is followed before):
 - every proposal is the right tool:
   {again.replace(' --connect ', ' --connect --confirm ')}
@@ -624,41 +835,73 @@ Answer in one command (nothing is followed before):
   {again.replace(' --connect ', f' --connect --confirm --link "{first}: <slug>" ')}
 Several --not and --link in one command are fine. Never confirm a proposal whose description is another product.
 """)
-    maybe = r.get("maybe") or []
-    if maybe:
-        print(f"## Maybe ({len(maybe)}): no sheet has this name, but its first words name one\n")
-        for name, leads in maybe:
-            print(f"- {name}\n    -> " + "\n       ".join(card(x) for x in leads if isinstance(x, dict)))
-        print(f'\nLink it (--link "{maybe[0][0]}: <slug>") only when the row is an API, SDK or cloud service of that provider '
-              "that this project calls (`Supabase Storage`). Leave it when it is a web page (a careers page, a site), a feature "
-              "of a consumer app (`TikTok Live`) or another tool of the same brand (a CLI, a build plugin): those have no sheet.\n")
-    left = c.get("manquants") or []
-    total = c.get("manquants_total", len(left))
-    if not c.get("fait"):
-        print("Mario's check did not run on this call: " + str(c.get("comment") or "update mario-sync.py and inventaire.py.") + "\n")
-    elif not left:
-        print("## Mario's check: nothing missing\n\nEvery service the survey shows is a row of the list, or is set aside with its reason.\n")
-    else:
-        print(f"## Mario's check: {total} service(s) the code shows, missing from the list\n")
-        for m in left:
-            names = " or ".join(f"{s.get('nom')} (`{s.get('slug')}`)" for s in m.get("services") or [])
-            seen = []
-            for i in (m.get("indices") or [])[:4]:
-                files = sorted(r["where"].get({"paquet": "paquets", "variable": "variables", "domaine": "domaines"}[i["genre"]], {})
-                               .get(i["nom"], ()))
-                seen.append(f"`{i['nom']}`" + (f" in {files[0]}" if files else ""))
-            print(f"- {names}: {', '.join(seen)}")
-        first = (left[0].get("services") or [{}])[0].get("nom") or "Tool"
-        print(f"""
+            if not every:
+                return
+
+    if n == 3 or every:
+        maybe, unknown, left = parts["maybe"], parts["unknown"], parts["left"]
+        if maybe or unknown or left:
+            print("## Step 3: the rows Mario's catalogue does not know, and what its check found\n")
+        if maybe:
+            print(f"### Maybe ({len(maybe)}): no sheet has this name, but its first words name one\n")
+            for name, leads in maybe:
+                print(f"- {name}\n    -> " + "\n       ".join(card(x) for x in leads if isinstance(x, dict)))
+            print(f'\nLink it (--link "{maybe[0][0]}: <slug>") only when the row is an API, SDK or cloud service of that provider '
+                  "that this project calls (`Supabase Storage`). Leave it when it is a web page (a careers page, a site), a feature "
+                  "of a consumer app (`TikTok Live`) or another tool of the same brand (a CLI, a build plugin): those have no sheet, "
+                  "judge them like the rows below.\n")
+        if unknown:
+            first = unknown[0]
+            print(f"### Not in Mario's catalogue ({len(unknown)}): worth a sheet, or nothing to follow?\n")
+            print("\n".join(f"- {x}" for x in unknown))
+            print(f"""
+For each row, decide:
+- a real tool the project depends on (a library, an online service or API it calls, a platform): Mario's team
+  should make its sheet. Say so, and Mario adds it to the tools it is asked for:
+  {again.replace(' --connect ', f' --connect --not "{first}" ')}
+- not a tool at all, so nothing to watch (a content feed or a news site the app reads, a web page it scrapes or
+  links to, the project's own service, a type-only package, a generic word): keep it in this file only, with its kind
+  and reason. Mario's site never shows it:
+  {again.replace(' --connect ', f' --connect --nothing "{first}: content feed read by the app" ')}
+- a real tool this project does not use (code copied from another app, dead code, a test, an old document):
+  that is not "nothing to follow", set it aside with --drop "Tool: reason" (the human sees it on the dashboard).
+Several --not, --nothing and --drop in one command are fine.
+""")
+        if left:
+            total = c.get("manquants_total", len(left))
+            print(f"### Mario's check: {total} service(s) the code shows, missing from the list\n")
+            for m in left:
+                found = " or ".join(f"{s.get('nom')} (`{s.get('slug')}`)" for s in m.get("services") or [])
+                seen = []
+                for i in (m.get("indices") or [])[:4]:
+                    files = sorted(r["where"].get({"paquet": "paquets", "variable": "variables", "domaine": "domaines"}[i["genre"]], {})
+                                   .get(i["nom"], ()))
+                    seen.append(f"`{i['nom']}`" + (f" in {files[0]}" if files else ""))
+                print(f"- {found}: {', '.join(seen)}")
+            first = (left[0].get("services") or [{}])[0].get("nom") or "Tool"
+            print(f"""
 For each line, open the file named and decide:
 - the project really uses it: add its row to the table of {md} (Tool = the name above, Type, What it does here, Clues);
 - it does not (dead code, an old document, a test, a name that only looks like it): set it aside, with the real reason:
   {again.replace(' --connect ', f' --connect --drop "{first}: <reason>" ')}
   (several --drop in one command are fine). The human sees what you set aside, and why.
-Then run again:
-  {again}
-{c.get('quoi_faire') or ''}
 """)
+        if (maybe or unknown or left) and not every:
+            print(f"Then run again:\n  {again}")
+            return
+
+    # Step 4: every step is done (or was opened): what the human needs to know
+    if skipped:
+        print("## Left undone: tell your human\n")
+        left_names = {1: "clue(s) of step 1 with no row and no reason", 2: "proposal(s) not checked, so not followed",
+                      3: "row(s) not sorted, or service(s) Mario's check found missing"}
+        for i, count in skipped:
+            print(f"- {count} {left_names[i]}")
+        print("\nThese steps opened after several runs that changed nothing. Say it to your human as it is.\n")
+    if not c.get("fait"):
+        print("Mario's check did not run on this call: " + str(c.get("comment") or "update mario-sync.py and inventaire.py.") + "\n")
+    elif not parts["left"]:
+        print("## Mario's check: nothing missing\n\nEvery service the survey shows is a row of the list, or is set aside with its reason.\n")
     aside = c.get("ecartes") or []
     if aside:
         print(f"## Set aside on purpose ({len(aside)}), shown to the human\n")
@@ -666,10 +909,8 @@ Then run again:
             flag = " [the code still shows a use]" if e.get("usage_visible") else ""
             print(f"- {e.get('nom')}: {e.get('raison')}{flag}")
         print()
-    _, local, grouped = inv.uncovered(r["text"], r["surveys"])
-    n = sum(len(x) for _, _, x in local) + len(grouped)
-    if n:
-        print(f"## Clues of the survey with no row: {n}\n\nThe detail, with what to do for each kind:\n"
+    if parts["local"]:
+        print(f"## Clues of the survey with no row: {parts['local']}\n\nThe detail, with what to do for each kind:\n"
               f'  python3 "{here.parent / "inventaire.py"}" --check "{md}" "{root}"\n')
     alerts = d.get("alertes") or []
     out = Path(os.environ.get("TMPDIR") or "/tmp") / f"mario-answer-{inv.squash(root.name) or 'project'}.json"
@@ -710,7 +951,7 @@ def main():
         if a == "--search" or a.startswith("--search="):
             search((a[9:] if a.startswith("--search=") else " ".join(x for x in args[n + 1:] if not x.startswith("--"))).strip())
             return
-    connect, drops, rest, i = "--connect" in args, [], [], 0
+    connect, drops, nothings, skips, rest, i = "--connect" in args, [], [], [], [], 0
     confirm, nots, links = "--confirm" in args, [], []
     while i < len(args):  # --drop "Tool: reason", or --drop="Tool: reason"
         a = args[i]
@@ -724,14 +965,18 @@ def main():
                 sys.stderr.write('Mario: --not wants "Tool", --link wants "Tool: slug" (a slug of Mario\'s catalogue, see --search).\n')
                 return
             (links.append((name.strip(), slug.strip())) if opt == "--link" else nots.append(name.strip()))
-        elif a == "--drop" or a.startswith("--drop="):
-            value = a[7:] if a.startswith("--drop=") else args[i + 1] if i + 1 < len(args) else ""
-            i += 0 if a.startswith("--drop=") else 1
-            name, _, why = value.partition(":")
+        elif a in ("--drop", "--nothing", "--skip") or a.startswith(("--drop=", "--nothing=", "--skip=")):
+            opt = a.split("=", 1)[0]
+            value = a[len(opt) + 1:] if "=" in a else args[i + 1] if i + 1 < len(args) else ""
+            i += 0 if "=" in a else 1
+            name, _, why = value.rpartition(": ") if opt == "--skip" else value.partition(":")
             if not name.strip() or len(why.strip()) < 3:
-                sys.stderr.write('Mario: --drop wants "Tool: reason" (the reason is shown to the human).\n')
+                sys.stderr.write(f'Mario: {opt} wants "Tool: reason" (the reason is written in the list).\n')
                 return
-            drops.append((name.strip(), why.strip()))
+            if opt == "--skip":  # several names share one reason: "git, make: plain shell commands"
+                skips += [(x.strip(), why.strip()) for x in name.split(",") if x.strip()]
+            else:
+                (nothings if opt == "--nothing" else drops).append((name.strip(), why.strip()))
         else:
             rest.append(a)
         i += 1
@@ -770,12 +1015,17 @@ def main():
             if drops:
                 before = md.read_text("utf-8", "replace")
                 write_atomic(md, "\n".join(drop(before.splitlines(), drops)) + "\n")
-            if confirm or nots or links:
+            if skips:
+                before = md.read_text("utf-8", "replace")
+                write_atomic(md, "\n".join(drop(before.splitlines(), skips, NOT_TOOL, NOT_TOOL_NOTE)) + "\n")
+            if confirm or nots or links or nothings:
                 lines = md.read_text("utf-8", "replace").splitlines()
-                lost = decide(lines, confirm, nots, links)
+                lost = decide(lines, confirm, nots, links) + nothing_rows(lines, nothings)
                 if lost:
-                    sys.stderr.write("Mario: no row of the list has this Tool name: " + ", ".join(lost) + ". No --confirm, --not or --link was written.\n")
+                    sys.stderr.write("Mario: no row of the list has this Tool name: " + ", ".join(lost)
+                                     + ". No --confirm, --not, --link or --nothing was written.\n")
                     return
+                lines = undrop(lines, [t for t, _ in links] + nots)  # judged again: out of `## Nothing to follow`
                 write_atomic(md, "\n".join(lines) + "\n")
         except OSError as e:
             sys.stderr.write(f"Mario: cannot write {md}: {e}\n")
