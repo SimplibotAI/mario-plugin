@@ -7,7 +7,7 @@
     python3 inventaire.py --body MarioTools/MarioDependence.md > mario-outils.json
     python3 inventaire.py --fill MarioTools/MarioDependence.md mario-reponse.json
     python3 inventaire.py --alerts MarioTools/MarioDependence.md mario-reponse.json
-    python3 inventaire.py --verdict MarioTools/MarioDependence.md <sheet id> <status> "<reason>" [q1 g1 ...]
+    python3 inventaire.py --verdict MarioTools/MarioDependence.md <sheet id> <status> "<reason>" [q1 g1 ...] [--also="Other project"]
 
 --rows adds to the list one row for each package of the survey that has none yet (name, type, manifest, version).
 --check reads the list you wrote and prints every clue of the survey that no row accounts for.
@@ -863,7 +863,7 @@ def uncovered(text: str, surveys: list):
     def has_row(x: str) -> bool:
         return bool(re.search(r"(?<![\w@/.-])" + re.escape(x.lower()) + r"(?![\w/-])", cells))
 
-    aside = low.split("## not a tool", 1)[1] if "## not a tool" in low else ""
+    aside = "".join(low.split(h, 1)[1] for h in ("## not a tool", "## set aside") if h in low)
     table = "\n".join(" | ".join(r.values()) for r in rows).lower() + "\n" + aside  # the Doubts section settles nothing
     ticks = " | ".join(re.findall(r"`([^`\n]+)`", low))  # what the list quotes as clues
 
@@ -1182,7 +1182,9 @@ def report_fill(d: dict, linked: list, several: list, maybe: list, missing: list
     if maybe:
         out(f"## Maybe ({len(maybe)}): Mario does not know the name, but knows the service its first words name\n")
         out("The tool is a product or a part of that service (`Supabase Storage` of `supabase`, `Google Cloud IAM` of "
-            "`google-cloud`): write the slug in the row's In Mario cell, in place of `not found`. Something else: leave it.\n")
+            "`google-cloud`), an API, SDK or cloud service this project calls: write the slug in the row's In Mario cell, "
+            "in place of `not found`. A web page (careers page, site), a feature of a consumer app (`TikTok Live`) or another "
+            "tool of the same brand (a CLI, a build plugin): leave it.\n")
         for t, ss in maybe:
             out(f"- {t} -> " + " ; ".join(card(s) for s in ss[:3]))
         out("")
@@ -1341,7 +1343,10 @@ def alerts(md: Path, answer: Path):
                     "you, the agent")
             out(f"  - [{'x' if done else ' '}] {k} ({whom}): {text}")
         status = suivi.get("statut")
-        out(f"- In Mario now: {status or 'open, no verdict'}" + (f" ({suivi.get('raison')})" if suivi.get("raison") else ""))
+        out(f"- In Mario now, for this project: {status or 'open, no verdict'}" + (f" ({suivi.get('raison')})" if suivi.get("raison") else ""))
+        for o in f.get("autres_projets") or []:  # another project's verdict is about ITS code: never a verdict for this one
+            out(f"  - Another project of this account ({o.get('projet')}) said: {o.get('statut')}"
+                + (f" ({o.get('raison')})" if o.get("raison") else "") + ". Not a fact about this project: check here.")
         p = problems_of(f)
         if p:
             left.append((n, f, p))
@@ -1371,13 +1376,18 @@ def verdict(md: Path, sheet: str, status: str, reason: str, steps: list):
         sys.exit(f"Not a sheet id: {sheet} (the `id` of the sheet, 16 letters and digits)")
     if status not in VERDICTS:
         sys.exit(f"Unknown status {status}: one of {', '.join(VERDICTS)}")
+    # --also="Other project": the same verdict for another project of the account, when the very same fix covers it
+    # (one shared server updated once). Never for a project whose own code was not checked.
+    also = [k[7:].strip() for k in steps if k.startswith("--also=") and k[7:].strip()]
+    steps = [k for k in steps if not k.startswith("--also=")]
     bad = [k for k in steps if not STEP_KEY.fullmatch(k)]
     if bad:
         sys.exit(f"Not a step key: {bad[0]} (q1, q2... for the steps of que_faire, g1, g2... for the human's)")
     if not reason.strip():
         sys.exit("Give the reason: your proof (version, file) or what was done and what is left.")
-    print(json.dumps({"statut": status, "raison": " ".join(reason.split())[:500], "etapes": steps,
-                      "projet": project_of(lines, md)}, ensure_ascii=False))
+    body = {"statut": status, "raison": " ".join(reason.split())[:500], "etapes": steps}
+    body.update({"projets": [project_of(lines, md)] + also} if also else {"projet": project_of(lines, md)})
+    print(json.dumps(body, ensure_ascii=False))
 
 
 NEXT = """
