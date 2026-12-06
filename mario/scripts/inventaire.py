@@ -1062,7 +1062,13 @@ def body(md: Path, name: str = ""):
         m = re.search(r"(?m)^Project:\s*(.+)$", "\n".join(lines))
         name = m.group(1).strip() if m else md.resolve().parent.parent.name
     tools = list(dict.fromkeys(x for x in (sent(c, h) for _, c, h in rows) if x))
-    print(json.dumps({"projet": name, "outils": tools}, ensure_ascii=False))
+    out_ = {"projet": name, "outils": tools}
+    m = re.search(r"(?m)^Project id:[ \t]*(\S*)[ \t]*$", "\n".join(lines))
+    if m and re.fullmatch(r"p-[0-9a-f]{12}", m.group(1)):
+        out_["projet_id"] = m.group(1)  # the project Mario gave this list, whatever its name says now
+    else:  # a first send: "nouveau" never joins a project another folder already connected under this name
+        out_["creation"] = "nouveau" if m else "liste"
+    print(json.dumps(out_, ensure_ascii=False))
 
 
 def package_rows(rows: list, surveys: list) -> list:
@@ -1240,8 +1246,25 @@ def fill(md: Path, answer: Path):
     if not isinstance(d, dict) or "annuaire" not in d:
         sys.exit(f"{answer} is not an answer of /api/v1/alertes: " + json.dumps(d, ensure_ascii=False)[:300])
     linked, several, maybe, missing = fill_cells(lines, rows, d)
+    keep_project_id(lines, d)
     md.write_text("\n".join(lines) + "\n", "utf-8")
     report_fill(d, linked, several, maybe, missing)
+
+
+def keep_project_id(lines: list, d: dict):
+    """Writes the project's id Mario answered (`Project id:`, under `Project:`), so the next send finds the same
+    project even if its name changes, and never another app's project of the same name."""
+    p = d.get("projet") if isinstance(d.get("projet"), dict) else {}
+    jeton = p.get("jeton") if isinstance(p.get("jeton"), str) and re.fullmatch(r"p-[0-9a-f]{12}", p["jeton"]) else None
+    if not jeton:
+        return
+    at = next((i for i, x in enumerate(lines) if x.startswith("Project id:")), None)
+    if at is not None:
+        lines[at] = f"Project id: {jeton}"
+        return
+    at = next((i + 1 for i, x in enumerate(lines) if x.startswith("Project:")), None)
+    if at is not None:
+        lines.insert(at, f"Project id: {jeton}")
 
 
 def fill_cells(lines: list, rows: list, d: dict):

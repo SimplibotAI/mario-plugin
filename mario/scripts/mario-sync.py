@@ -13,6 +13,10 @@
     python3 mario-sync.py --connect --confirm [--not "Tool"] [--link "Tool: slug"] [folder]
                                                                    (the agent read the descriptions of Mario's proposals:
                                                                     all right, but these; this one is that other sheet)
+    python3 mario-sync.py --connect --project="Name" [folder]      (a first list under this name, or another name after
+                                                                    Mario said the name is taken by another app)
+    python3 mario-sync.py --connect --same-project [folder]        (after the human said this folder IS the app of the
+                                                                    project with that name: the same code elsewhere)
     python3 mario-sync.py --search "words"                         (10 sheets of Mario's catalogue, with their description)
     python3 mario-sync.py --key                                    (run by the human, in their own terminal: asks for
                                                                     the Mario key without showing it, saves it outside
@@ -54,6 +58,12 @@ proposals, 3 sort the rows Mario does not know and what its check found missing,
 is done; after three runs that changed nothing in it, it opens and the last report says what was left.
 The list is written in one go (a copy, then a swap), never half. When the send fails, nothing is marked as sent and
 the next run sends again. Ten runs do what one run does. It says nothing when there is nothing new.
+Which project: the list's `Project id:` line, given by Mario at the first send and sent by every later run. A name
+that changes is the same project. A new list says `Project id: new`: if a project of that name is already connected
+from another folder, Mario refuses, and the agent asks its human whether this folder is the same app
+(--same-project) or another one (--project="Another name"). Two apps are never merged in silence. The fingerprint of
+the code (a hash of the first commit of the git repository, never its address) goes with it: Mario says when two
+projects hold the same code (a copy, a branch); only the human's answer joins two folders in one project.
 It never stops a push or a deploy: it always exits 0.
 The key: MARIO_API_KEY, else the file ~/.config/mario/key (outside the project, never in a project file).
 Standard Python 3.9+ only. Source: https://marioradar.com/mario-sync.py (MIT).
@@ -104,6 +114,7 @@ ECOSYSTEMS = {"gem": "rubygems"}  # the survey's name to the catalogue's
 NEW_LIST = """# Mario dependencies
 
 Project: {project}
+Project id: new
 Folders: {folder}
 Last check: {day}
 
@@ -532,7 +543,54 @@ def send(body: dict, k: str) -> dict:
         return json.loads(r.read().decode("utf-8", "replace"))
 
 
-def sync(root: Path, force: bool, connect: bool = False):
+PROJECT_ID = re.compile(r"(?m)^Project id:[ \t]*(\S*)[ \t]*$")
+ID = re.compile(r"^p-[0-9a-f]{12}$")
+
+
+def project_id_of(lines: list):
+    """The list's `Project id:` line: the id Mario gave, "new" (a list --connect wrote, never sent), or None (a list
+    written before the ids, or by hand)."""
+    m = PROJECT_ID.search("\n".join(lines))
+    if not m:
+        return None
+    v = m.group(1).strip()
+    return v if ID.match(v) else "new"
+
+
+def set_project(lines: list, name=None, ident=None) -> bool:
+    """Writes Mario's name and id of the project in the head of the list. True when a line changed."""
+    changed = False
+    for i, x in enumerate(lines):
+        if name and re.match(r"^Project:", x) and x != f"Project: {name}":
+            lines[i], changed = f"Project: {name}", True
+    if ident:
+        at = next((i for i, x in enumerate(lines) if PROJECT_ID.match(x)), None)
+        if at is None:
+            at = next((i + 1 for i, x in enumerate(lines) if re.match(r"^Project:", x)), None)
+            if at is None:
+                at = next((i + 1 for i, x in enumerate(lines) if x.startswith("# ")), 0)
+            lines.insert(at, f"Project id: {ident}")
+            changed = True
+        elif lines[at] != f"Project id: {ident}":
+            lines[at], changed = f"Project id: {ident}", True
+    return changed
+
+
+def code_print(root: Path):
+    """The fingerprints of the code: a hash of each first commit of its git repository (every branch), the same in every
+    copy, clone and branch of it: two folders that share one hold the same code (test of 04/12/2026: Notflix's
+    branch of NotflixWindows). Never the repository's address, never a file. None outside git."""
+    try:
+        out = subprocess.run(["git", "-C", str(root), "rev-list", "--max-parents=0", "--all"], capture_output=True,
+                             encoding="utf-8", errors="replace", timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    roots = {x for x in out.stdout.split() if re.match(r"^[0-9a-f]{40,64}$", x)}
+    prints = sorted(hashlib.sha256(x.encode()).hexdigest()[:16] for x in roots)[:20]
+    return prints if out.returncode == 0 and prints else None
+
+
+def sync(root: Path, force: bool, connect: bool = False, same: bool = False):
     """The whole job. Returns, for --connect, what its report needs (None when nothing was sent)."""
     import inventaire as inv
     tools_dir = root / "MarioTools"
@@ -586,19 +644,33 @@ def sync(root: Path, force: bool, connect: bool = False):
             _write(md, lines, text, lang, len(added) or inherited)
         say(lang, "nokey")
         return
+    ident = project_id_of(lines)
     body = {"projet": project, "outils": tools, "a_valider": ask, "sans_fiche": none,
             "depuis": (date.today() - timedelta(days=DAYS)).isoformat(), "indices": clues, "ecartes": aside,
             "rien_a_suivre": nothing}
+    if ident and ident != "new":
+        body["projet_id"] = ident  # the project, whatever its name says now
+    else:  # a first send: by name, and Mario never merges it into another app of the same name in silence
+        body["creation"] = "nouveau" if ident == "new" else "liste"
+        if same:
+            body["meme_projet"] = True
+    depot = code_print(root)
+    if depot:
+        body["depot"] = depot
     try:
         d = send(body, k)
     except urllib.error.HTTPError as e:
         try:
-            why = json.loads(e.read().decode("utf-8", "replace")).get("erreur") or e.reason
+            err = json.loads(e.read().decode("utf-8", "replace"))
         except ValueError:
-            why = e.reason
+            err = {}
+        err = err if isinstance(err, dict) else {}
+        why = (err.get("error") if lang == "en" else err.get("erreur")) or err.get("erreur") or e.reason
         if added or inherited:
             _write(md, lines, text, lang, len(added) or inherited)
         say(lang, "refused", why=f"{e.code}, {why}")
+        if connect and err.get("raison") in ("projet_existant", "projet_inconnu"):
+            return {"refused": err.get("raison"), "why": why, "md": md, "project": project}
         return
     except (urllib.error.URLError, OSError, ValueError) as e:
         if added or inherited:
@@ -616,14 +688,17 @@ def sync(root: Path, force: bool, connect: bool = False):
     new_names = {inv.squash(c[h.index("tool")]) for i, c, h in rows if i in empty}
     before = {i: c[h.index("in mario")].strip() for i, c, h in rows}
     linked, proposed, maybe, missing = fill(lines, rows, d)
+    p = d.get("projet") if isinstance(d.get("projet"), dict) else {}
+    ided = set_project(lines, p.get("nom") if isinstance(p.get("nom"), str) else None,
+                       p.get("jeton") if isinstance(p.get("jeton"), str) and ID.match(p["jeton"]) else None)
     changed = sum(1 for i, c, h in rows if c[h.index("in mario")].strip() != before[i])  # empty or not: written, or
     # the fingerprint below would hold a slug the file does not, and every run would send again
-    if added or changed or inherited:
+    if added or changed or inherited or ided:
         lines = [re.sub(r"^Last check:.*$", f"Last check: {date.today().isoformat()}", x) for x in lines]
         _write(md, lines, text, lang, len(added) or changed or inherited)
     tools2, ask2, none2 = sorted_rows(rows)  # what the next run will send
     more = hashlib.sha256(json.dumps([clues, aside, ask2, none2, nothing], sort_keys=True).encode()).hexdigest()[:16]
-    sent_print = fingerprint(project, tools2, more)
+    sent_print = fingerprint(inv.project_of(lines, md), tools2, more)
     # a row set to "nothing to follow" whose name Mario's catalogue knows now: said once per new sheet, not every run
     known_ = [x for x in d.get("rien_a_suivre_connus") or [] if isinstance(x, dict) and x.get("demande") in nothing]
     known = {x["demande"]: sorted(str(s.get("slug")) for s in x.get("services") or [] if isinstance(s, dict))
@@ -729,6 +804,25 @@ def report(root: Path, r: dict | None):
             print(f'No key: ask your human to run, in their own terminal:\n  python3 "{here}" --key\n'
                   "It asks for their Mario key without showing it. Never ask them to paste the key to you, never put it in a command.")
         return
+    if r.get("refused") == "projet_existant":
+        print(f"""# Mario: the name "{r['project']}" is already taken in your human's account
+
+Mario refused to send this list: another folder is already connected under this name. Two apps with one name are
+never merged in silence (one would replace the other's list).
+
+Ask your human, in one sentence: "Mario already has a project named {r['project']}. Is this folder the same app
+(the same code in another folder), or another app?" Then run ONE of these:
+- another app (the usual case: another platform, another product): give it its own name
+  {again.replace(' --connect ', ' --connect --project="<its own name>" ')}
+- the same app: this folder joins that project, and its list replaces the one Mario had
+  {again.replace(' --connect ', ' --connect --same-project ')}
+
+Mario said: {r['why']}""")
+        return
+    if r.get("refused") == "projet_inconnu":
+        print(f"# Mario: this project is not in your human's account any more\n\nMario said: {r['why']}\n\n"
+              f"In {r['md']}, replace the line `Project id: ...` with `Project id: new`, then run:\n  {again}")
+        return
     if r.get("empty"):
         print(f"# Mario: the survey found no package and no domain in {root}\n\nWrite the first rows of {r['md']} yourself "
               "(one row per outside tool: service, platform, software), then run again:\n  " + again)
@@ -741,6 +835,12 @@ def report(root: Path, r: dict | None):
         n, skipped = gate(r, n, parts)
     print(f"# Mario: {(d.get('projet') or {}).get('nom') or root.name}\n")
     print(f"List: {md}")
+    p = d.get("projet") if isinstance(d.get("projet"), dict) else {}
+    twins = [x for x in p.get("meme_code") or [] if isinstance(x, str)]
+    if twins:  # the same code under another project: maybe on purpose (another platform), maybe a duplicate
+        print("Same code as: " + ", ".join(twins) + ". Mario sees the same git history in that project. Tell your human "
+              "once: if it is the same app, remove one of the two projects from Mario's dashboard; if it is another app "
+              "on purpose (another platform, a fork), nothing to do.")
     print(f"Followed by Mario: {cov.get('services_suivis', 0)} services, from {cov.get('reconnus', 0)} rows of the list. "
           f"Rows Mario's catalogue does not know yet: {cov.get('non_suivis', 0)}.\n")
     names = {1: "complete the list", 2: "confirm Mario's proposals", 3: "sort the rows Mario does not know", 4: "done"}
@@ -980,7 +1080,8 @@ def main():
         else:
             rest.append(a)
         i += 1
-    args = [a for a in rest if a != "--confirm"]
+    same = "--same-project" in rest
+    args = [a for a in rest if a not in ("--confirm", "--same-project")]
     folders = [a for a in args if not a.startswith("--")]
     if pre_push:
         try:
@@ -1012,6 +1113,12 @@ def main():
                 md.parent.mkdir(exist_ok=True)
                 write_atomic(md, NEW_LIST.format(project=re.sub(r"[\r\n]+", " ", name).strip()[:80], folder=root,
                                                  day=date.today().isoformat()))
+            else:  # a list never sent (or written before the ids): --project names it, after Mario said the name is taken
+                name = next((a.split("=", 1)[1] for a in args if a.startswith("--project=")), "")
+                lines = md.read_text("utf-8", "replace").splitlines()
+                name = re.sub(r"[\r\n]+", " ", name).strip()[:80]
+                if name and project_id_of(lines) in (None, "new") and set_project(lines, name):
+                    write_atomic(md, "\n".join(lines) + "\n")
             if drops:
                 before = md.read_text("utf-8", "replace")
                 write_atomic(md, "\n".join(drop(before.splitlines(), drops)) + "\n")
@@ -1050,7 +1157,7 @@ def main():
     except OSError:  # another run holds it, or the folder is read-only: never run without the lock, never remove another's
         return
     try:
-        r = sync(root, force, connect)
+        r = sync(root, force, connect, same)
         if connect:
             report(root, r)
     except Exception as e:  # noqa: BLE001  never stop a push: say it in one line and let it go
