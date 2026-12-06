@@ -742,7 +742,9 @@ def sync(root: Path, force: bool, connect: bool = False, same: bool = False):
         say(lang, "unknown", n=len(lost), names=", ".join(lost[:5]) + (" ..." if len(lost) > 5 else ""))
     fresh_slugs = {s.get("slug") for t, s in linked if inv.squash(t) in new_names}
     open_ = [f for f in d.get("alertes") or [] if isinstance(f, dict)
-             and (not f.get("suivi") or (f.get("suivi") or {}).get("statut") == "en_cours")]
+             and (not f.get("suivi") or (f.get("suivi") or {}).get("statut") == "en_cours")
+             # a package the list does not name: an alert only when a lock file of the project has it (tri_projets.py)
+             and (not f.get("a_chercher_dans_les_verrous") or inv.in_locks(root, [str(x) for x in f["a_chercher_dans_les_verrous"]]))]
     if open_:
         say(lang, "open", n=len(open_))
         for f in open_[:3]:
