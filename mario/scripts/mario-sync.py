@@ -77,10 +77,11 @@ import re
 import subprocess
 import sys
 import time
+import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -139,7 +140,22 @@ TEXT = {
            "nokey": "no key (MARIO_API_KEY, or the file ~/.config/mario/key): nothing sent.",
            "down": "not reachable ({why}): nothing marked as sent, the next run sends again.",
            "refused": "Mario refused the list ({why}): nothing marked as sent.",
-           "broken": "skipped ({why})."},
+           "broken": "skipped ({why}).",
+           "trouble": "NOT updated: {why}",
+           "fix": "  To fix: {fix}",
+           "checkall": "  Check everything (script, key, hook): python3 MarioTools/mario-hooks.py check",
+           "since": "  Broken since {since} ({runs} run(s) in a row). Mario's dashboard shows it too.",
+           "back": "working again (it was broken since {since}).",
+           "fix_inv": "put inventaire.py next to mario-sync.py: curl -fsSo MarioTools/inventaire.py {url}/inventaire.py",
+           "fix_key": "save the key once on this computer: python3 MarioTools/mario-sync.py --key (or set MARIO_API_KEY "
+                      "in the CI's secrets)",
+           "fix_refused": "read Mario's reason above; a 401 is a wrong or old key: python3 MarioTools/mario-sync.py --key",
+           "fix_down": "nothing to do if it is a short outage: the next run sends again",
+           "fix_list": "the list MarioTools/MarioDependence.md lost its table: ask your AI \"reconnect Mario\" "
+                       "(python3 MarioTools/mario-sync.py --connect)",
+           "fix_nolist": "get the list back from git (git checkout -- MarioTools/MarioDependence.md), or ask your AI "
+                         "\"reconnect Mario\"",
+           "fix_other": "ask your AI: \"Mario's sync is broken, fix it\" (python3 MarioTools/mario-hooks.py check)"},
     "fr": {"added": "{n} nouvel(s) outil(s) suivi(s) : {names}.",
            "toconfirm": "{n} outil(s) reconnu(s) par leur nom, pas suivis tant que personne n'a vérifié. Demande à ton IA : "
                         "« confirme les propositions de Mario » (python3 MarioTools/mario-sync.py --connect).",
@@ -152,12 +168,103 @@ TEXT = {
            "nokey": "pas de clé (MARIO_API_KEY, ou le fichier ~/.config/mario/key) : rien d'envoyé.",
            "down": "injoignable ({why}) : rien n'est marqué envoyé, le prochain passage renvoie.",
            "refused": "Mario a refusé la liste ({why}) : rien n'est marqué envoyé.",
-           "broken": "passé ({why})."},
+           "broken": "passé ({why}).",
+           "trouble": "PAS mis à jour : {why}",
+           "fix": "  Pour réparer : {fix}",
+           "checkall": "  Tout vérifier (script, clé, hook) : python3 MarioTools/mario-hooks.py check",
+           "since": "  En panne depuis le {since} ({runs} passage(s) de suite). Le tableau de bord de Mario l'affiche aussi.",
+           "back": "remarche (en panne depuis le {since}).",
+           "fix_inv": "mets inventaire.py à côté de mario-sync.py : curl -fsSo MarioTools/inventaire.py {url}/inventaire.py",
+           "fix_key": "range la clé une fois sur cet ordinateur : python3 MarioTools/mario-sync.py --key (ou MARIO_API_KEY "
+                      "dans les secrets de la CI)",
+           "fix_refused": "lis la raison de Mario ci-dessus ; un 401 est une clé fausse ou ancienne : python3 MarioTools/mario-sync.py --key",
+           "fix_down": "rien à faire si c'est une courte coupure : le prochain passage renvoie",
+           "fix_list": "la liste MarioTools/MarioDependence.md a perdu son tableau : demande à ton IA « rebranche Mario » "
+                       "(python3 MarioTools/mario-sync.py --connect)",
+           "fix_nolist": "reprends la liste dans git (git checkout -- MarioTools/MarioDependence.md), ou demande à ton IA "
+                         "« rebranche Mario »",
+           "fix_other": "demande à ton IA : « la synchro Mario est en panne, répare-la » (python3 MarioTools/mario-hooks.py check)"},
 }
 
 
 def say(lang: str, k: str, **kw):
     print("Mario: " + TEXT[lang][k].format(**kw), file=sys.stderr)
+
+
+def read_state(root: Path) -> dict:
+    try:
+        d = json.loads((root / "MarioTools" / STATE).read_text("utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def triggers(state: dict) -> list:
+    """What runs this script by itself, as mario-hooks.py wrote it, plus the CI when this very run is one."""
+    t = {x for x in state.get("declencheurs") or [] if isinstance(x, str)}
+    return sorted(t | ({"ci"} if in_ci() else set()))
+
+
+def tell_mario(lines: list, why, state: dict):
+    """The breakdown, sent to the dashboard when the key and the project's id are there: free, short, never blocking."""
+    k, ident = key(), project_id_of(lines)
+    if not (k and ident and ident != "new"):
+        return
+    body = {"projet_id": ident, "panne": why, "declencheurs": triggers(state)}
+    req = urllib.request.Request(URL + "/api/v1/projets/etat", data=json.dumps(body).encode(), method="POST",
+                                 headers={"Authorization": f"Bearer {k}", "Content-Type": "application/json",
+                                          "User-Agent": "mario-sync/1"})
+    try:
+        urllib.request.urlopen(req, timeout=5).close()
+    except (urllib.error.URLError, OSError, ValueError):
+        pass
+
+
+def result(what: str):
+    """For `mario-hooks.py check`: the outcome of this run, in the file it names (never judged on printed words)."""
+    f = os.environ.get("MARIO_SYNC_RESULT")
+    if f:
+        try:
+            Path(f).write_text(what)
+        except OSError:
+            pass
+
+
+def trouble(root: Path, lang: str, why: str, fix: str = "fix_other", tell: bool = True, told: str | None = None):
+    """A run that could not update Mario says it loudly (problem 7 of the real test: a sync that broke in silence left
+    a project unwatched): three lines anyone sees in the push or deploy output, a warning on the CI's page, the
+    breakdown kept in MarioTools/.mario-sync.json (the AI reads it at the next --connect) and sent to the dashboard.
+    It still never stops a push or a deploy: the exit code stays 0. `told` is what leaves the computer when `why`
+    may hold a local path (an exception's text): the dashboard gets it, the full `why` stays here."""
+    why = " ".join(str(why).split())[:200]
+    result("broken")
+    print("Mario: " + "!" * 60, file=sys.stderr)
+    say(lang, "trouble", why=why)
+    print("Mario:" + TEXT[lang]["fix"].format(fix=TEXT[lang][fix].format(url=URL)), file=sys.stderr)
+    state = read_state(root)
+    p = state.get("panne") if isinstance(state.get("panne"), dict) else {}
+    now = datetime.now().isoformat(timespec="minutes")
+    runs = int(p.get("runs") or 0) + 1 if isinstance(p.get("runs"), int) else 1
+    since = p.get("since") if isinstance(p.get("since"), str) else now
+    if runs > 1:
+        print("Mario:" + TEXT[lang]["since"].format(since=since.replace("T", " "), runs=runs), file=sys.stderr)
+    print("Mario:" + TEXT[lang]["checkall"], file=sys.stderr)
+    print("Mario: " + "!" * 60, file=sys.stderr)
+    if os.environ.get("GITHUB_ACTIONS"):  # shown on the run's page, not only in its log
+        print(f"::warning title=Mario not updated::{why}")
+    tools = root / "MarioTools"
+    if tools.is_dir():
+        state["panne"] = {"since": since, "last": now, "why": why, "runs": runs}
+        try:
+            write_atomic(tools / STATE, json.dumps(state, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
+    if tell and fix != "fix_down":  # Mario out of reach, or a key it refuses: no one to tell
+        try:
+            lines = (tools / LIST).read_text("utf-8", "replace").splitlines()
+        except OSError:
+            lines = []
+        tell_mario(lines, " ".join(str(told).split())[:200] if told else why, state)
 
 
 def lang_of(d: dict | None = None, default: str = "") -> str:
@@ -624,7 +731,7 @@ def sync(root: Path, force: bool, connect: bool = False, same: bool = False):
     rows = inv.rows_from(lines)
     start = (rows[-1][0], rows[-1][2]) if rows else empty_table(lines)
     if not start:
-        say(lang, "broken", why=f"{md}: no table with the columns Tool and In Mario")
+        trouble(root, lang, f"{md.name}: no table with the columns Tool and In Mario", "fix_list")
         return
     last, header = start
     surveys = [inv.survey(root)]
@@ -653,6 +760,8 @@ def sync(root: Path, force: bool, connect: bool = False, same: bool = False):
     names = inv.names_of(rows)  # the exact names Mario keeps per project, to sort its alerts
     more = hashlib.sha256(json.dumps([clues, aside, ask, none, nothing, names, versions], sort_keys=True).encode()).hexdigest()[:16]
     print_ = fingerprint(project, tools, more)
+    if isinstance(state.get("panne"), dict):  # the last run broke: this one sends, so the dashboard sees it works again
+        force = True
     if not (force or added or state.get("list") != print_):  # an empty cell Mario already saw: no new call
         if inherited:  # only a row that took its name's "nothing to follow": written, no call
             _write(md, lines, text, lang, inherited)
@@ -661,12 +770,12 @@ def sync(root: Path, force: bool, connect: bool = False, same: bool = False):
     if not k:
         if added or inherited:
             _write(md, lines, text, lang, len(added) or inherited)
-        say(lang, "nokey")
+        trouble(root, lang, TEXT[lang]["nokey"], "fix_key")
         return
     ident = project_id_of(lines)
     body = {"projet": project, "outils": tools, "a_valider": ask, "sans_fiche": none,
             "depuis": (date.today() - timedelta(days=DAYS)).isoformat(), "indices": clues, "ecartes": aside,
-            "rien_a_suivre": nothing, "lignes": names, "versions": versions}
+            "rien_a_suivre": nothing, "lignes": names, "versions": versions, "declencheurs": triggers(state)}
     if ident and ident != "new":
         body["projet_id"] = ident  # the project, whatever its name says now
     else:  # a first send: by name, and Mario never merges it into another app of the same name in silence
@@ -687,19 +796,20 @@ def sync(root: Path, force: bool, connect: bool = False, same: bool = False):
         why = (err.get("error") if lang == "en" else err.get("erreur")) or err.get("erreur") or e.reason
         if added or inherited:
             _write(md, lines, text, lang, len(added) or inherited)
-        say(lang, "refused", why=f"{e.code}, {why}")
-        if connect and err.get("raison") in ("projet_existant", "projet_inconnu"):
+        if connect and err.get("raison") in ("projet_existant", "projet_inconnu"):  # a question for the human, no breakdown
+            say(lang, "refused", why=f"{e.code}, {why}")
             return {"refused": err.get("raison"), "why": why, "md": md, "project": project}
+        trouble(root, lang, TEXT[lang]["refused"].format(why=f"{e.code}, {why}"), "fix_refused", tell=e.code not in (401, 403))
         return
     except (urllib.error.URLError, OSError, ValueError) as e:
         if added or inherited:
             _write(md, lines, text, lang, len(added) or inherited)
-        say(lang, "down", why=str(getattr(e, "reason", e))[:80])
+        trouble(root, lang, TEXT[lang]["down"].format(why=str(getattr(e, "reason", e))[:80]), "fix_down")
         return
     if not isinstance(d, dict) or "annuaire" not in d or (ask and "propositions" not in d):
         if added or inherited:
             _write(md, lines, text, lang, len(added) or inherited)
-        say(lang, "refused", why="unexpected answer")
+        trouble(root, lang, TEXT[lang]["refused"].format(why="unexpected answer"))
         return
     lang = lang_of(d, lang)
 
@@ -724,11 +834,16 @@ def sync(root: Path, force: bool, connect: bool = False, same: bool = False):
              for x in known_}
     told = state.get("told") if isinstance(state.get("told"), dict) else {}
     news = [x for x in known_ if told.get(x["demande"]) != known[x["demande"]]]
-    if (state.get("list"), state.get("lang"), told) != (sent_print, lang, known):
+    broke = state.get("panne") if isinstance(state.get("panne"), dict) else None
+    result("sent")
+    if broke:  # sent: the breakdown is over, here and on the dashboard (Mario clears it when a list arrives)
+        say(lang, "back", since=str(broke.get("since") or "?").replace("T", " "))
+    if broke or (state.get("list"), state.get("lang"), told) != (sent_print, lang, known):
         write_atomic(state_f, json.dumps({"list": sent_print, "lang": lang, **({"told": known} if known else {}),
                                           **({"step": state["step"]} if isinstance(state.get("step"), dict) else {}),
-                                          # the human's answer to the menu of mario-hooks.py: kept across sends
-                                          **{k: state[k] for k in ("menu_answered", "refused") if k in state}}) + "\n")
+                                          # the human's answer to the menu of mario-hooks.py, and the triggers it set:
+                                          # kept across sends
+                                          **{k: state[k] for k in ("menu_answered", "refused", "declencheurs") if k in state}}) + "\n")
 
     # 4. what the human needs to know, and only that
     fresh = sorted({s.get("nom") or s.get("slug") for t, s in linked if inv.squash(t) in new_names})
@@ -1189,6 +1304,12 @@ def main():
             return
         force = True
     if not md.is_file():
+        if mine(root) or in_ci():  # the human's project lost its list: not a mere copy of the script
+            try:
+                known = read_state(root).get("lang")
+                trouble(root, known if known in TEXT else lang_of(), f"MarioTools/{LIST} is missing", "fix_nolist")
+            except Exception:  # noqa: BLE001  saying it must never break the push
+                pass
         return
     if "--mine" in args:
         try:
@@ -1210,8 +1331,16 @@ def main():
         r = sync(root, force, connect, same)
         if connect:
             report(root, r)
-    except Exception as e:  # noqa: BLE001  never stop a push: say it in one line and let it go
-        say(lang_of(), "broken", why=f"{type(e).__name__}: {str(e)[:80]}")
+    except Exception as e:  # noqa: BLE001  never stop a push, but say it loudly and keep it (problem 7)
+        missing = isinstance(e, ImportError) and getattr(e, "name", "") == "inventaire"
+        try:
+            known = read_state(root).get("lang")  # the language of the last good run, not the system's
+            at = traceback.extract_tb(e.__traceback__)[-1:] if e.__traceback__ else []
+            short = type(e).__name__ + (f" in {Path(at[0].filename).name}:{at[0].lineno}" if at else "")  # no local path leaves
+            trouble(root, known if known in TEXT else lang_of(), f"{type(e).__name__}: {str(e)[:120]}",
+                    "fix_inv" if missing else "fix_other", told="ImportError: inventaire" if missing else short)
+        except Exception:  # noqa: BLE001  saying it must never break the push: the exit code stays 0
+            pass
     finally:
         try:
             lock.unlink(missing_ok=True)
