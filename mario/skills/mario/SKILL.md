@@ -17,8 +17,8 @@ It covers the first connection, the update of a project already connected (`Mari
 and the alerts. When you cannot reach it, say so in one line and stop: never improvise the procedure.
 
 This plugin already does three things by itself, so skip what the procedure says about them:
-- it is installed: do not offer to install the skill (step 7);
+- it is installed: do not offer to install the skill (step 8);
 - at the start of each session, it tells you the alerts still open (one call to Mario at most every 4 hours);
 - while you work, it names the new tools that are not in the list yet (when a dependency file changes or a package
   is installed), and before a deploy you start, it runs `MarioTools/mario-sync.py`.
-The git hook, the CI job and the deploy scripts of step 5f are still needed: they run when you are not there.
+The git hook, the CI job and the deploy scripts of step 7c are still offered (each one only if the human chooses it): they run when you are not there.

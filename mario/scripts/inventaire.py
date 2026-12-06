@@ -1056,13 +1056,32 @@ def sent(c: list, header: list) -> str:
     return re.sub(r"\s+", " ", c[header.index("tool")].replace("`", "")).strip()
 
 
+def names_of(rows: list) -> list:
+    """The exact name and kind of each row, kept by Mario per project (docs/decisions.md, 06/12/2026): an alert on the
+    self-hosted Sentry server then reaches only the project that runs it, not every project with the @sentry/react-native
+    library. Names only (Tool, Type, In Mario), never a version, a clue or a value, nor a row judged "nothing to follow";
+    at most 2000 rows of 120 characters."""
+    seen, out_ = set(), []
+    for _, c, h in rows:
+        nom = re.sub(r"\s+", " ", c[h.index("tool")].replace("`", "")).strip()[:120]
+        if not nom or nom.lower() in seen:
+            continue
+        seen.add(nom.lower())
+        kind = c[h.index("type")].strip("` ").lower()[:40] if "type" in h else ""
+        slug = c[h.index("in mario")].strip("` ")
+        if slug.lower() == "nothing to follow":  # judged to give Mario nothing to watch: Mario keeps none of these
+            continue
+        out_.append({"nom": nom, "type": kind, "slug": slug if re.fullmatch(r"[a-z0-9][a-z0-9-]{0,79}", slug) and slug != "not-found" else ""})
+    return out_[:2000]
+
+
 def body(md: Path, name: str = ""):
     lines, rows = table_of(md)
     if not name:
         m = re.search(r"(?m)^Project:\s*(.+)$", "\n".join(lines))
         name = m.group(1).strip() if m else md.resolve().parent.parent.name
     tools = list(dict.fromkeys(x for x in (sent(c, h) for _, c, h in rows) if x))
-    out_ = {"projet": name, "outils": tools}
+    out_ = {"projet": name, "outils": tools, "lignes": names_of(rows)}
     m = re.search(r"(?m)^Project id:[ \t]*(\S*)[ \t]*$", "\n".join(lines))
     if m and re.fullmatch(r"p-[0-9a-f]{12}", m.group(1)):
         out_["projet_id"] = m.group(1)  # the project Mario gave this list, whatever its name says now
@@ -1582,7 +1601,8 @@ def alerts(md: Path, answer: Path):
     else:
         out("0 alert left. Now write the report of step 6e to the human, one block per alert: the verdict in words with "
             "its proof (version and file, or the feature searched for and where), what you changed, what is left and who "
-            "does it. Never the internal names (q1, en_cours...).")
+            "does it. Never the internal names (q1, en_cours...). When this conversation connected the project, end the "
+            "report with the question of step 7 (stop 5): which permanent changes keep Mario up to date.")
 
 
 def verdict(md: Path, sheet: str, status: str, reason: str, steps: list):

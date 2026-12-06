@@ -632,7 +632,8 @@ def sync(root: Path, force: bool, connect: bool = False, same: bool = False):
     aside = set_aside("\n".join(lines))
     # Mario's limits: 2000 names, 120 characters each (a longer one would refuse the whole call)
     nothing = sorted({" ".join(name_of(c, h).split())[:120] for _, c, h in rows if cell_of(c, h).lower() == NOTHING_CELL} - {""})[:2000]
-    more = hashlib.sha256(json.dumps([clues, aside, ask, none, nothing], sort_keys=True).encode()).hexdigest()[:16]
+    names = inv.names_of(rows)  # the exact names Mario keeps per project, to sort its alerts
+    more = hashlib.sha256(json.dumps([clues, aside, ask, none, nothing, names], sort_keys=True).encode()).hexdigest()[:16]
     print_ = fingerprint(project, tools, more)
     if not (force or added or state.get("list") != print_):  # an empty cell Mario already saw: no new call
         if inherited:  # only a row that took its name's "nothing to follow": written, no call
@@ -647,7 +648,7 @@ def sync(root: Path, force: bool, connect: bool = False, same: bool = False):
     ident = project_id_of(lines)
     body = {"projet": project, "outils": tools, "a_valider": ask, "sans_fiche": none,
             "depuis": (date.today() - timedelta(days=DAYS)).isoformat(), "indices": clues, "ecartes": aside,
-            "rien_a_suivre": nothing}
+            "rien_a_suivre": nothing, "lignes": names}
     if ident and ident != "new":
         body["projet_id"] = ident  # the project, whatever its name says now
     else:  # a first send: by name, and Mario never merges it into another app of the same name in silence
@@ -697,7 +698,7 @@ def sync(root: Path, force: bool, connect: bool = False, same: bool = False):
         lines = [re.sub(r"^Last check:.*$", f"Last check: {date.today().isoformat()}", x) for x in lines]
         _write(md, lines, text, lang, len(added) or changed or inherited)
     tools2, ask2, none2 = sorted_rows(rows)  # what the next run will send
-    more = hashlib.sha256(json.dumps([clues, aside, ask2, none2, nothing], sort_keys=True).encode()).hexdigest()[:16]
+    more = hashlib.sha256(json.dumps([clues, aside, ask2, none2, nothing, inv.names_of(rows)], sort_keys=True).encode()).hexdigest()[:16]
     sent_print = fingerprint(inv.project_of(lines, md), tools2, more)
     # a row set to "nothing to follow" whose name Mario's catalogue knows now: said once per new sheet, not every run
     known_ = [x for x in d.get("rien_a_suivre_connus") or [] if isinstance(x, dict) and x.get("demande") in nothing]
@@ -707,7 +708,9 @@ def sync(root: Path, force: bool, connect: bool = False, same: bool = False):
     news = [x for x in known_ if told.get(x["demande"]) != known[x["demande"]]]
     if (state.get("list"), state.get("lang"), told) != (sent_print, lang, known):
         write_atomic(state_f, json.dumps({"list": sent_print, "lang": lang, **({"told": known} if known else {}),
-                                          **({"step": state["step"]} if isinstance(state.get("step"), dict) else {})}) + "\n")
+                                          **({"step": state["step"]} if isinstance(state.get("step"), dict) else {}),
+                                          # the human's answer to the menu of mario-hooks.py: kept across sends
+                                          **{k: state[k] for k in ("menu_answered", "refused") if k in state}}) + "\n")
 
     # 4. what the human needs to know, and only that
     fresh = sorted({s.get("nom") or s.get("slug") for t, s in linked if inv.squash(t) in new_names})
@@ -1022,9 +1025,29 @@ For each line, open the file named and decide:
     if alerts and out:
         print(f'Mario\'s answer is in {out}. What each alert asks of this project:\n'
               f'  python3 "{here.parent / "inventaire.py"}" --alerts "{md}" "{out}"')
-    if not (mine(root) or in_ci()):
-        print("\nThis run sent the list once. For Mario to stay up to date alone in this project, ask your human first; "
-              f'only after their yes:\n  python3 "{here}" --mine "{root}"')
+    if not (mine(root) or in_ci() or state_of(root).get("menu_answered")):
+        base = URL
+        hooks = here.parent / "mario-hooks.py"
+        print("\n## Last question to your human: what keeps Mario up to date (stop 5 of the doc)\n\n"
+              "This run sent the list once. Keeping Mario up to date changes the project for good, so it is asked line by "
+              "line, never folded into an earlier yes. " + ("After the alerts are handled, at" if alerts else "At") +
+              " the end of your report:\n"
+              f'  curl -fsS {base}/mario-hooks.py -o "{hooks}" && python3 "{hooks}" look "{root}"\n'
+              "Show its `menu` as a numbered list in your human's words, mark the `recommended` lines, and ask: which ones "
+              "shall I set? Answer with their numbers, 'all' or 'none'. A plain yes sets only the recommended lines. "
+              "A CI job or anything in front of a deploy script (`production`) is set only when the human names it.\n"
+              f"Then set only what was chosen, as {base}/skill.md step 7 says, and say what was set and what was not. "
+              "Then record the answer, with the `does` of each line they said no to, so it is never asked again:\n"
+              f'  python3 "{hooks}" answer "{root}" "<does>" ...\n'
+              "Nothing chosen: nothing more to do, this run already sent the list.")
+
+
+def state_of(root: Path) -> dict:
+    try:
+        d = json.loads((root / "MarioTools" / STATE).read_text("utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
 
 
 def _write(md: Path, lines: list, before: str, lang: str, n: int):
