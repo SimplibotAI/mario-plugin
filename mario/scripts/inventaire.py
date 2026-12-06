@@ -4,6 +4,7 @@
     python3 inventaire.py [project folder] > mario-clues.md
     python3 inventaire.py --rows MarioTools/MarioDependence.md [project folder ...]
     python3 inventaire.py --check MarioTools/MarioDependence.md [project folder ...]
+    python3 inventaire.py --versions MarioTools/MarioDependence.md [project folder]
     python3 inventaire.py --body MarioTools/MarioDependence.md > mario-outils.json
     python3 inventaire.py --fill MarioTools/MarioDependence.md mario-reponse.json
     python3 inventaire.py --alerts MarioTools/MarioDependence.md mario-reponse.json
@@ -11,8 +12,9 @@
 
 --rows adds to the list one row for each package of the survey that has none yet (name, type, manifest, version).
 --check reads the list you wrote and prints every clue of the survey that no row accounts for.
+--versions writes the installed version (from the lock files) in the Version cell of each package row, after an update.
 --body prints the JSON body to send to Mario, from the Tool column (or the In Mario column once it holds a slug).
---fill writes Mario's answer in the In Mario column. With --rows, the only things this script ever writes, and only
+--fill writes Mario's answer in the In Mario column. With --rows and --versions, the only things this script ever writes, and only
 in MarioDependence.md.
 --alerts prints, for each alert sheet of Mario's answer, the rows of the list it concerns, their versions against the
 fixed ones, the steps to tick and what is still missing: run it again after each change until "0 alert left".
@@ -1090,8 +1092,9 @@ def sent(c: list, header: list) -> str:
 def names_of(rows: list) -> list:
     """The exact name and kind of each row, kept by Mario per project (docs/decisions.md, 06/12/2026): an alert on the
     self-hosted Sentry server then reaches only the project that runs it, not every project with the @sentry/react-native
-    library. Names only (Tool, Type, In Mario), never a version, a clue or a value, nor a row judged "nothing to follow";
-    at most 2000 rows of 120 characters."""
+    library. Names (Tool, Type, In Mario) and the Version cell (an alert on versions the project does not run is set
+    aside, decided by Ilias on 06/12/2026), never a clue or a value, nor a row judged "nothing to follow"; at most 2000
+    rows of 120 characters."""
     seen, out_ = set(), []
     for _, c, h in rows:
         nom = re.sub(r"\s+", " ", c[h.index("tool")].replace("`", "")).strip()[:120]
@@ -1102,8 +1105,153 @@ def names_of(rows: list) -> list:
         slug = c[h.index("in mario")].strip("` ")
         if slug.lower() == "nothing to follow":  # judged to give Mario nothing to watch: Mario keeps none of these
             continue
-        out_.append({"nom": nom, "type": kind, "slug": slug if re.fullmatch(r"[a-z0-9][a-z0-9-]{0,79}", slug) and slug != "not-found" else ""})
+        row = {"nom": nom, "type": kind, "slug": slug if re.fullmatch(r"[a-z0-9][a-z0-9-]{0,79}", slug) and slug != "not-found" else ""}
+        version = " ".join(x for x in re.split(r"[\s,;|`]+", c[h.index("version")]) if EXACT.fullmatch(x))[:60].strip() if "version" in h else ""
+        if version:
+            row["version"] = version
+        out_.append(row)
     return out_[:2000]
+
+
+EXACT = re.compile(r"v?\d+(?:\.\d+)+(?:[-+.][0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?")  # 7.30.4, 16.5.0-canary.3: not ^7.0 nor 7.x
+ECO_NAMES = {"gem": "rubygems"}  # the survey's name to Mario's, as mario-sync writes it
+
+
+def lock_versions(root: Path) -> dict:
+    """Every package of every lock file of the project, sub-packages included, with all its versions:
+    {"npm:undici": {"6.29.1"}}. Read once per project, nothing but names and version numbers."""
+    out = defaultdict(set)
+
+    def add(eco, name, v):
+        v = str(v or "").strip()
+        if name and EXACT.fullmatch(v):
+            out[f"{eco}:{name}"].add(v.lstrip("v") if eco != "go" else v)
+    for f in walk(root):
+        if f.name not in LOCK_FILES or root not in f.parents:
+            continue
+        try:
+            if f.stat().st_size > 32_000_000:
+                continue
+            t = f.read_text("utf-8", "replace")
+        except OSError:
+            continue
+        if f.name in ("package-lock.json", "npm-shrinkwrap.json"):
+            try:
+                d = json.loads(t)
+            except ValueError:
+                continue
+            for k, v in (d.get("packages") or {}).items():
+                if "node_modules/" in k and isinstance(v, dict):
+                    add("npm", k.rsplit("node_modules/", 1)[1], v.get("version"))
+
+            def deps(tree):
+                for k, v in (tree or {}).items():
+                    if isinstance(v, dict):
+                        add("npm", k, v.get("version"))
+                        deps(v.get("dependencies"))
+            deps(d.get("dependencies"))
+        elif f.name in ("yarn.lock", "bun.lock"):
+            for m in re.finditer(r'^"?(@?[^@\s"]+)@[^\n]*\n\s+version:?\s+"?([0-9][^"\s,]*)', t, re.M):
+                add("npm", m.group(1), m.group(2))
+            for m in re.finditer(r'"(@?[^@\s"]+)":\s*\["(?:@?[^@\s"]+)@([0-9][^"]*)"', t):  # bun.lock (text)
+                add("npm", m.group(1), m.group(2))
+        elif f.name == "pnpm-lock.yaml":
+            for m in re.finditer(r"^\s{2}'?/?(@?[^@\s'/][^@\s']*)@([0-9][^:'(\s]*)", t, re.M):
+                add("npm", m.group(1), m.group(2))
+        elif f.name in ("uv.lock", "poetry.lock", "Cargo.lock"):
+            eco = "cargo" if f.name == "Cargo.lock" else "pypi"
+            for m in re.finditer(r'(?m)^\[\[package\]\]\s*\nname\s*=\s*"([^"]+)"\s*\nversion\s*=\s*"([^"]+)"', t):
+                add(eco, m.group(1).lower().replace("_", "-") if eco == "pypi" else m.group(1), m.group(2))
+        elif f.name == "Pipfile.lock":
+            try:
+                d = json.loads(t)
+            except ValueError:
+                continue
+            for part in ("default", "develop"):
+                for k, v in (d.get(part) or {}).items():
+                    if isinstance(v, dict):
+                        add("pypi", k.lower().replace("_", "-"), str(v.get("version", "")).lstrip("="))
+        elif f.name == "Gemfile.lock":
+            for m in re.finditer(r"^    ([A-Za-z0-9_.-]+) \(([0-9][^)\s-]*)", t, re.M):
+                add("rubygems", m.group(1), m.group(2))
+        elif f.name == "composer.lock":
+            try:
+                d = json.loads(t)
+            except ValueError:
+                continue
+            for part in ("packages", "packages-dev"):
+                for x in d.get(part) or []:
+                    if isinstance(x, dict):
+                        add("composer", x.get("name"), x.get("version"))
+        elif f.name == "go.sum":
+            for m in re.finditer(r"^(\S+) (v[^\s/]+)(?:/go\.mod)? ", t, re.M):
+                add("go", m.group(1), m.group(2).removesuffix("+incompatible"))
+    return out
+
+
+def versions_of(root: Path, surveys: list) -> dict:
+    """What Mario keeps of the installed versions: {"npm:next": ["15.5.19"]}, from the lock files (sub-packages included)
+    and the exact versions the manifests pin. At most 5000 packages, 5 versions each, never anything but numbers."""
+    out = defaultdict(set)
+    for k, v in lock_versions(root).items():
+        out[k] |= v
+    for s in surveys:
+        for entries in s["pkgs"].values():
+            for eco, name, v, scope in entries:
+                v = str(v or "").strip().lstrip("=")
+                if scope != "engine" and not name.startswith("http") and EXACT.fullmatch(v):
+                    out[f"{ECO_NAMES.get(eco, eco)}:{name}"].add(v)
+    # more than 5 versions: none is sent (a cut could drop the affected one), the alert then goes as before
+    keep = sorted((k, sorted(v)) for k, v in out.items() if len(k) <= 200 and 0 < len(v) <= 5)
+    return {k: [x[:40] for x in v] for k, v in keep[:5000]}
+
+
+PACKAGE_TYPES = {"library", "dev-tool", "sdk", "package", "framework", "paquet", "bibliothèque", "librairie"}
+VERSIONISH = re.compile(r"[\^~<>=v]*\d[\w.+-]*|[*xX]")  # 7.30.4, ^7.0, >=2, 16.x: a version or a range, never a word
+
+
+def refresh_versions(lines: list, rows: list, versions: dict) -> list:
+    """Writes the installed versions in the Version cell of the package rows (decided by Ilias on 06/12/2026: an update
+    updates the list by itself). Only a row whose Tool is the package's own name and whose type is a library, and only
+    a cell that is empty or holds nothing but versions: a note written by hand stays. Returns the names updated."""
+    by_name = defaultdict(set)
+    for k, v in versions.items():
+        name = k.split(":", 1)[-1].lower()
+        by_name[name] |= set(v)
+        if k.startswith("pypi:"):
+            by_name[name.replace("_", "-")] |= set(v)
+    done = []
+    for i, c, h in rows:
+        if "version" not in h or "type" not in h:
+            continue
+        kind = c[h.index("type")].strip("` ").lower()
+        name = re.sub(r"\s+", " ", c[h.index("tool")].replace("`", "")).strip()
+        found = by_name.get(name.lower()) or set()
+        if kind not in PACKAGE_TYPES or not 0 < len(found) <= 5:
+            continue
+        col = h.index("version")
+        cell = c[col].strip("` ")
+        if cell and not all(VERSIONISH.fullmatch(x) for x in re.split(r"[\s,;]+", cell) if x):
+            continue
+        value = ", ".join(sorted(found, key=lambda x: [int(n) if n.isdigit() else -1 for n in re.split(r"[.+-]", x.lstrip("v"))]))
+        if cell == value:
+            continue
+        c[col] = value
+        lines[i] = "| " + " | ".join(c[:len(h)]) + " |"
+        done.append(name)
+    return done
+
+
+def refresh(md: Path, root: Path):
+    """--versions: the Version cells of the list, from the lock files, with no call to Mario (the hook after an update)."""
+    lines, rows = table_of(md)
+    done = refresh_versions(lines, rows, versions_of(root, [survey(root)]))
+    if done:
+        tmp = md.with_name(md.name + ".tmp")
+        tmp.write_text("\n".join(lines) + "\n", "utf-8")
+        tmp.replace(md)
+    for name in done:
+        print(f"- `{name}`")
 
 
 def body(md: Path, name: str = ""):
@@ -1113,6 +1261,8 @@ def body(md: Path, name: str = ""):
         name = m.group(1).strip() if m else md.resolve().parent.parent.name
     tools = list(dict.fromkeys(x for x in (sent(c, h) for _, c, h in rows) if x))
     out_ = {"projet": name, "outils": tools, "lignes": names_of(rows)}
+    root = md.resolve().parent.parent
+    out_["versions"] = versions_of(root, [survey(root)])
     m = re.search(r"(?m)^Project id:[ \t]*(\S*)[ \t]*$", "\n".join(lines))
     if m and re.fullmatch(r"p-[0-9a-f]{12}", m.group(1)):
         out_["projet_id"] = m.group(1)  # the project Mario gave this list, whatever its name says now
@@ -1527,6 +1677,8 @@ def in_range(have: str, rng: str):
         bounds.append((m.group(1), k))
     ok = {"<": lambda c: c < 0, "<=": lambda c: c <= 0, ">": lambda c: c > 0, ">=": lambda c: c >= 0, "=": lambda c: c == 0}
     inside = all(ok[op](vcmp(h, k)) for op, k in bounds)
+    if h[1] == 0 and any(k[0] == h[0] for _, k in bounds) and not any(k[1] == 0 and k[0] == h[0] for _, k in bounds):
+        return None  # a 2.0.0-rc1 against ">= 2.0.0" or "< 2.0.0": the flaw is often in the rc already, compare by hand
     if inside and h[1] == 0 and not any(k[1] == 0 and k[0] == h[0] for _, k in bounds):
         return None  # a 2.0.0-rc1 against "< 2.0.0": out by the semver rule, but likely carries the flaw: compare by hand
     return inside
@@ -1892,7 +2044,7 @@ def main():
         if hasattr(flow, "reconfigure"):
             flow.reconfigure(encoding="utf-8", errors="replace")
     args = sys.argv[1:]
-    known = ("--body", "--fill", "--rows", "--check", "--alerts", "--verdict")
+    known = ("--body", "--fill", "--rows", "--check", "--alerts", "--verdict", "--versions")
     if args and args[0].startswith("-") and args[0] not in known:
         print(__doc__.strip() + "\n" + NEXT)
         sys.exit(0 if args[0] in ("-h", "--help") else f"Unknown option {args[0]}: the options are {', '.join(known)}.")
@@ -1905,6 +2057,8 @@ def main():
         body(Path(args[1]), " ".join(args[2:]))
     elif args[:1] == ["--fill"] and len(args) == 3:
         fill(Path(args[1]), Path(args[2]))
+    elif args[:1] == ["--versions"] and len(args) in (2, 3):
+        refresh(Path(args[1]), Path(args[2] if len(args) == 3 else Path(args[1]).resolve().parent.parent).resolve())
     elif args[:1] == ["--alerts"] and len(args) == 3:
         alerts(Path(args[1]), Path(args[2]))
     elif args[:1] == ["--verdict"] and len(args) >= 5:

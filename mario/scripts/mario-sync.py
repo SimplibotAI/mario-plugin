@@ -648,8 +648,10 @@ def sync(root: Path, force: bool, connect: bool = False, same: bool = False):
     aside = set_aside("\n".join(lines))
     # Mario's limits: 2000 names, 120 characters each (a longer one would refuse the whole call)
     nothing = sorted({" ".join(name_of(c, h).split())[:120] for _, c, h in rows if cell_of(c, h).lower() == NOTHING_CELL} - {""})[:2000]
+    versions = inv.versions_of(root, surveys)  # the versions installed: a new version is a new call (06/12/2026)
+    inherited = (inherited or 0) + len(inv.refresh_versions(lines, rows, versions))  # and the Version cells follow an update by themselves
     names = inv.names_of(rows)  # the exact names Mario keeps per project, to sort its alerts
-    more = hashlib.sha256(json.dumps([clues, aside, ask, none, nothing, names], sort_keys=True).encode()).hexdigest()[:16]
+    more = hashlib.sha256(json.dumps([clues, aside, ask, none, nothing, names, versions], sort_keys=True).encode()).hexdigest()[:16]
     print_ = fingerprint(project, tools, more)
     if not (force or added or state.get("list") != print_):  # an empty cell Mario already saw: no new call
         if inherited:  # only a row that took its name's "nothing to follow": written, no call
@@ -664,7 +666,7 @@ def sync(root: Path, force: bool, connect: bool = False, same: bool = False):
     ident = project_id_of(lines)
     body = {"projet": project, "outils": tools, "a_valider": ask, "sans_fiche": none,
             "depuis": (date.today() - timedelta(days=DAYS)).isoformat(), "indices": clues, "ecartes": aside,
-            "rien_a_suivre": nothing, "lignes": names}
+            "rien_a_suivre": nothing, "lignes": names, "versions": versions}
     if ident and ident != "new":
         body["projet_id"] = ident  # the project, whatever its name says now
     else:  # a first send: by name, and Mario never merges it into another app of the same name in silence
@@ -714,7 +716,7 @@ def sync(root: Path, force: bool, connect: bool = False, same: bool = False):
         lines = [re.sub(r"^Last check:.*$", f"Last check: {date.today().isoformat()}", x) for x in lines]
         _write(md, lines, text, lang, len(added) or changed or inherited)
     tools2, ask2, none2 = sorted_rows(rows)  # what the next run will send
-    more = hashlib.sha256(json.dumps([clues, aside, ask2, none2, nothing, inv.names_of(rows)], sort_keys=True).encode()).hexdigest()[:16]
+    more = hashlib.sha256(json.dumps([clues, aside, ask2, none2, nothing, inv.names_of(rows), versions], sort_keys=True).encode()).hexdigest()[:16]
     sent_print = fingerprint(inv.project_of(lines, md), tools2, more)
     # a row set to "nothing to follow" whose name Mario's catalogue knows now: said once per new sheet, not every run
     known_ = [x for x in d.get("rien_a_suivre_connus") or [] if isinstance(x, dict) and x.get("demande") in nothing]

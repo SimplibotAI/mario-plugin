@@ -38,6 +38,14 @@ MANIFESTS = {
 INSTALL = re.compile(r"\b(npm (i|install|add)|pnpm (add|install)|yarn add|bun add|npx expo install|pip3? install|"
                      r"uv (add|pip install)|poetry add|pipenv install|pod install|swift package add|cargo add|go get|"
                      r"gem install|bundle add|composer require|flutter pub add|dart pub add|dotnet add)\b")
+UPDATE = re.compile(r"\b(npm (up|update|upgrade|ci|audit fix)|pnpm (up|update|upgrade|i)|yarn( install| up| upgrade(-interactive)?)?$|"
+                    r"yarn (up|upgrade)|bun (i|install|update|upgrade)|npx (npm-check-updates|ncu)|ncu -u|npx expo install --fix|"
+                    r"pip3? install .*(-U|--upgrade)|uv (lock|sync)|poetry (update|lock|install)|pipenv (update|lock)|"
+                    r"pod (update|install)|swift package (update|resolve)|cargo update|go (get|mod tidy)|bundle (install|update)\b|bundle$|"
+                    r"composer (update|install)|flutter pub (upgrade|get)|dart pub (upgrade|get))")
+LOCKS = {"package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "uv.lock", "poetry.lock",
+         "Pipfile.lock", "go.sum", "Cargo.lock", "Gemfile.lock", "composer.lock", "Podfile.lock", "Package.resolved",
+         "pubspec.lock", "packages.lock.json", "gradle.lockfile", "mix.lock"}  # inventaire.py's LOCK_FILES
 DEPLOY = re.compile(r"(vercel( deploy)?( --?\w[\w-]*(=\S+)?)*$|vercel( deploy)? --prod|netlify deploy|eas (update|submit|build)|firebase deploy|"
                     r"fly deploy|flyctl deploy|wrangler (deploy|publish)|gcloud .*deploy|railway up|"
                     r"supabase (functions )?deploy|docker push|fastlane \S*( \S+)? ?\w*(release|deploy|beta|upload|submit|testflight|production|store)\w*|npm publish|serverless deploy|sls deploy|"
@@ -287,27 +295,51 @@ def edited(args) -> list:
     return [str(args.get("file_path") or args.get("path") or "")]
 
 
+def versions(root: Path) -> str:
+    """After an install, an update or a lock file edited: the Version cells of the list follow the lock files, with no
+    call to Mario (inventaire.py --versions, local); the next push sends the new versions (decided on 06/12/2026)."""
+    out = run(INVENTORY, ["--versions", str(root / LIST), str(root)], 20)
+    names = [m.group(1) for line in out.splitlines() if (m := CLUE.match(line))]
+    if not names:
+        return ""
+    shown = ", ".join(f"`{n}`" for n in names[:12]) + (f" and {len(names) - 12} more" if len(names) > 12 else "")
+    return (f"Mario: the Version column of {LIST} now holds the installed version of {shown}. Nothing to do: the next "
+            "push sends the new versions to Mario, which then warns about the alerts on these versions.")
+
+
 def changed(ev: dict):
     tool, args = ev.get("tool_name", ""), ev.get("tool_input") or {}
     command = str(args.get("command", "")) if tool == "Bash" and isinstance(args, dict) else ""
     files = [] if tool == "Bash" else edited(args)
     manifest = any(Path(f).name in MANIFESTS or f.endswith(".pbxproj") for f in files)
+    lock = any(Path(f).name in LOCKS for f in files)
+    install = bool(INSTALL.search(command))
+    update = install or manifest or lock or bool(UPDATE.search(command))
     in_list = Path(LIST).name in command or any(Path(LIST).name in f for f in files)
-    if in_list and not manifest and not INSTALL.search(command):
+    if in_list and not update:
         return list_changed(ev)
-    if not manifest and not INSTALL.search(command):
+    if not update:
         return
     root = root_of(ev)
     if not root:
+        return
+    said = versions(root)
+    if not manifest and not install:
+        if said:
+            context("PostToolUse", said)
         return
     state_path = session_file(ev)
     state = load(state_path)
     now = clues(root)
     if state.get("root") != str(root):  # the session hook did not run here: what is missing now is not news
         save(state_path, {"root": str(root), "known": sorted(now)})
+        if said:
+            context("PostToolUse", said)
         return
     new = sorted(now - set(state["known"]) - set(state.get("told", [])))
     if not new:
+        if said:
+            context("PostToolUse", said)
         return
     state["told"] = sorted(set(state.get("told", [])) | set(new))
     save(state_path, state)
@@ -315,7 +347,8 @@ def changed(ev: dict):
     names = ", ".join(items[:12]) + (f" and {len(items) - 12} more" if len(items) > 12 else "")
     context("PostToolUse", f"Mario: new clues of outside tools, not in {LIST} yet: {names}. As the Mario section of "
             "AGENTS.md says, add or complete their rows now, one row per tool (a service and its own package of the same name: one service row), never a row for a key (`python3 MarioTools/inventaire.py --check "
-            "MarioTools/MarioDependence.md .` shows what is left). The next push sends them to Mario.")
+            "MarioTools/MarioDependence.md .` shows what is left). The next push sends them to Mario."
+            + (" " + said[len("Mario: "):] if said else ""))
 
 
 def git_hook_has_mario(cwd: Path) -> bool:
