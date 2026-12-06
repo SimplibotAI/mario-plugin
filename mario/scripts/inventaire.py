@@ -62,6 +62,11 @@ NOT_CODE = re.compile(r"(^|/)(__tests__|__fixtures__|fixtures|__mocks__|test|tes
                       r"\.generated\.|\.min\.|\.(test|spec|stories)\.|_tests?\.|(^|/)test_[^/]*$|"
                       r"(^|/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|Podfile\.lock|Package\.resolved|composer\.lock|"
                       r"poetry\.lock|uv\.lock|Cargo\.lock|bun\.lock|Gemfile\.lock|pubspec\.lock)$", re.I)
+# Side scripts (docs/, marketing/, screenshots/, tools/...) are real code: their imports count. Tests, examples, archives
+# and generated files do not.
+NOT_SCRIPT = re.compile(r"(^|/)(__tests__|__fixtures__|fixtures|__mocks__|test|tests|\w+Tests|spec|e2e|examples?|samples?|"
+                        r"archives?|backups?|node_modules|vendor)(/|$)|\.generated\.|\.min\.|\.(test|spec|stories)\.|_tests?\.|"
+                        r"(^|/)test_[^/]*$", re.I)
 HINTS = [  # code patterns that reveal a product the domains and packages do not name
     (r"\bonSchedule\(|functions\.pubsub\.schedule", "Google Cloud Scheduler (scheduled Firebase functions)"),
     (r"\bonMessagePublished\(|pubsub\.topic\(", "Google Cloud Pub/Sub"),
@@ -188,6 +193,8 @@ ENTITLEMENTS = {  # an Apple entitlement names the service it opens, whatever th
     "aps-environment": "Push notifications (APNs)", "com.apple.developer.applesignin": "Sign in with Apple",
     "com.apple.developer.healthkit": "HealthKit", "com.apple.developer.icloud-container-identifiers": "iCloud / CloudKit",
 }
+FIREBASE_PRODUCTS = {"firestore": "Cloud Firestore", "database": "Firebase Realtime Database", "functions": "Cloud Functions for Firebase",
+                     "hosting": "Firebase Hosting", "storage": "Cloud Storage for Firebase", "remoteconfig": "Firebase Remote Config"}
 APPLE_ACCOUNT = "Apple Developer Program (the paid account that signs and exports the iOS app): a platform row"
 PRODUCT_WORDS = [  # a hint of section 16, and the words one of which must appear somewhere in the list
     (r"^pg_cron", ["pg_cron", "pg cron"]), (r"^pg_net", ["pg_net", "pg net"]), (r"^Deno runtime", ["deno"]),
@@ -368,6 +375,10 @@ def survey(root: Path) -> dict:
             for n in env_names(read(p)):
                 env_files[n].add(r)
             continue
+        if name == "gradle-wrapper.properties":
+            m = re.search(r"gradle-([\d.]+(?:-rc-?\d+)?)-(?:all|bin)\.zip", read(p))
+            platform[f"Gradle {m.group(1) if m else ''} (gradle-wrapper.properties)".replace("  ", " ")].add(r)
+            continue
         if SECRET_FILE.search(name):
             continue  # key files, keystores, service accounts: never opened
 
@@ -519,14 +530,31 @@ def survey(root: Path) -> dict:
             for k in ("updates", "owner", "runtimeVersion"):
                 if k in e:
                     platform[f"Expo config `{k}` (EAS Update / account)"].add(r)
+        if name == "firebase.json" and not NOT_SCRIPT.search(r):
+            try:
+                fb = json.loads(text)
+            except ValueError:
+                fb = {}
+            for k in (fb if isinstance(fb, dict) else {}):
+                if k in FIREBASE_PRODUCTS:
+                    platform[f"{FIREBASE_PRODUCTS[k]} (firebase.json)"].add(r)
+            platform["Firebase CLI (deploys what firebase.json describes)"].add(r)
         elif name in ("app.config.js", "app.config.ts"):
             for m in re.finditer(r"""['"](@?[a-z0-9][\w.-]*(?:/[\w.-]+)?)['"]""", text.split("plugins", 1)[-1][:4000] if "plugins" in text else ""):
                 expo_plugins.add(m.group(1))
-        if name == "eas.json":  # EAS Submit names the stores the builds go to
+        if name == "eas.json" and not NOT_SCRIPT.search(r):  # EAS Submit names the stores the builds go to
             try:
-                profiles = (json.loads(text).get("submit") or {}).values()
+                eas = json.loads(text)
+                profiles = (eas.get("submit") or {}).values()
             except (ValueError, AttributeError):
-                profiles = []
+                eas, profiles = {}, []
+            if isinstance(eas, dict):
+                if eas.get("build"):
+                    platform["EAS Build (build profiles of eas.json)"].add(r)
+                if eas.get("submit"):
+                    platform["EAS Submit (submit profiles of eas.json)"].add(r)
+                cli = (eas.get("cli") or {}).get("version") if isinstance(eas.get("cli"), dict) else None
+                platform[f"EAS CLI {cli or ''} (cli of eas.json)".replace("  ", " ")].add(r)
             if any(isinstance(p, dict) and p.get("ios") is not None for p in profiles):
                 platform["App Store Connect (where EAS Submit sends the iOS builds): a platform row"].add(r)
             if any(isinstance(p, dict) and p.get("android") is not None for p in profiles):
@@ -612,6 +640,9 @@ def survey(root: Path) -> dict:
                             clis[w.group(1)].add(r)
                     if h:
                         heredoc = h.group(1)
+        elif ext in (".py", ".js", ".mjs", ".cjs", ".ts") and not NOT_SCRIPT.search(r):  # a side script: its imports only
+            for m in (PY_IMPORT if ext == ".py" else JS_IMPORT).finditer(text):
+                (py_imports if ext == ".py" else js_imports)[m.group(1) or (m.group(2) if ext == ".py" else "")].add(r)
 
         # Code fetched from outside, system packages, vendor names written in docs and comments
         if (ext in CODE_EXT and ext != ".json") or name.startswith("Dockerfile"):
@@ -701,7 +732,7 @@ def survey(root: Path) -> dict:
     to_read = sorted(set(to_read), key=lambda x: (x.count("/"), x))[:25]
     busy = [(len(v), k) for k, v in per_file_domains.items() if len(v) >= 6]
     lists = [f"{k} ({n} outside domains)" for n, k in sorted(busy, reverse=True)[:10]]
-    return dict(root=root, files=files, repos=repos, pkgs=pkgs, env_files=env_files, env_code=env_code, env_ci=env_ci,
+    return dict(root=root, files=files, files_rel=[rel(f, root) for f in files], repos=repos, pkgs=pkgs, env_files=env_files, env_code=env_code, env_ci=env_ci,
                 domains=domains, platform=platform, actions=actions, images=images, expo_plugins=expo_plugins,
                 gradle_plugins=gradle_plugins, apple=apple, schemes=schemes, android=android, imports=imports,
                 docs_mentions=docs_mentions, hints=hints, clis=clis, secret_files=secret_files, remote=remote,
@@ -1151,6 +1182,38 @@ SURE_FILES = [  # a file that names its tool without a doubt: (start of the surv
     ("Google Play Console", "Google Play Console", "platform", "Receives the Android builds"),
     ("Apple Developer Program", "Apple Developer Program", "platform", "The account that signs the Apple app"),
 ]
+CONFIG_ROWS = [  # (label regex of the survey, Tool, Type, what it does here, other names a row may use)
+    (r"Gradle (?P<v>[\w.-]*)\s*\(gradle-wrapper", "Gradle", "dev-tool", "Builds the Android app", ("gradle wrapper",)),
+    (r"EAS Build ", "EAS Build", "platform", "Builds the app in Expo's cloud", ("eas build",)),
+    (r"EAS Submit ", "EAS Submit", "platform", "Sends the builds to the stores", ("eas submit",)),
+    (r"EAS CLI (?P<v>[^(]*)\(cli", "EAS CLI", "dev-tool", "Runs builds, submissions and updates", ("eas-cli", "eas cli")),
+    (r"Expo config `updates`", "EAS Update", "platform", "Sends over-the-air updates to the app", ("eas update", "expo-updates")),
+    (r"(?P<t>Cloud Firestore) \(firebase", "Cloud Firestore", "platform", "The project's Firestore database", ("firestore",)),
+    (r"Firebase Realtime Database \(firebase", "Firebase Realtime Database", "platform", "The project's Realtime Database", ("realtime database", "rtdb")),
+    (r"Cloud Functions for Firebase \(firebase", "Cloud Functions for Firebase", "platform", "Runs the project's server functions", ("cloud functions", "firebase functions")),
+    (r"Firebase Hosting \(firebase", "Firebase Hosting", "platform", "Hosts the project's web pages", ("firebase hosting",)),
+    (r"Cloud Storage for Firebase \(firebase", "Cloud Storage for Firebase", "platform", "Stores the project's files", ("firebase storage", "cloud storage for firebase")),
+    (r"Firebase Remote Config \(firebase", "Firebase Remote Config", "platform", "Changes app settings remotely", ("remote config",)),
+    (r"Firebase CLI ", "Firebase CLI", "dev-tool", "Deploys the rules, functions and hosting", ("firebase-tools", "firebase cli")),
+]
+HINT_ROWS = {  # a hint of the survey that is a sure platform row: (Tool, what it does here, other names)
+    "Push notifications (APNs)": ("APNs (Apple Push Notification service)", "Delivers the push notifications on iOS", ("apns", "apple push")),
+    "Sign in with Apple": ("Sign in with Apple", "Lets users sign in with their Apple account", ("apple sign",)),
+    "HealthKit": ("HealthKit", "Reads or writes the user's health data", ("healthkit",)),
+    "iCloud / CloudKit": ("iCloud / CloudKit", "Stores the user's data in iCloud", ("cloudkit", "icloud")),
+}
+PY_KNOWN = {  # pip name -> row name, for imports no package file declares: only real, well-known packages
+    "numpy": "numpy", "pillow": "Pillow", "opencv-python": "OpenCV (opencv-python)", "beautifulsoup4": "Beautiful Soup",
+    "lxml": "lxml", "pydantic": "pydantic", "requests": "requests", "httpx": "httpx", "aiohttp": "aiohttp", "pandas": "pandas",
+    "scipy": "SciPy", "matplotlib": "Matplotlib", "tensorflow": "TensorFlow", "torch": "PyTorch", "scikit-learn": "scikit-learn",
+    "playwright": "Playwright", "selenium": "Selenium", "pyyaml": "PyYAML", "python-dotenv": "python-dotenv", "fastapi": "FastAPI",
+    "flask": "Flask", "django": "Django", "openai": "OpenAI Python SDK", "anthropic": "Anthropic Python SDK", "boto3": "boto3",
+    "pymupdf": "PyMuPDF", "fonttools": "fontTools", "jinja2": "Jinja2", "markdown": "Python-Markdown", "feedparser": "feedparser",
+    "psycopg2": "psycopg2", "redis": "redis-py", "websockets": "websockets", "tqdm": "tqdm", "rich": "Rich", "click": "Click",
+    "google": "", "firebase_admin": "", "pyjwt": "PyJWT", "python-dateutil": "python-dateutil", "stripe": "Stripe Python SDK",
+}
+PY_KNOWN = {k: v for k, v in PY_KNOWN.items() if v}
+PY_ALIAS.update({"fontTools".lower(): "fonttools", "psycopg2": "psycopg2"})
 RUNTIME_ROWS = {"Node.js": "Node.js", "Python": "Python", "Rust": "Rust", "Ruby": "Ruby", "PHP": "PHP", "Dart and Flutter": "Flutter",
                 "Go": "Go", ".NET": ".NET"}
 VERSION_FILES = {"Node.js": ("Node.js version",), "Python": ("Python version",), "Ruby": ("Ruby version",), "Rust": ("Rust version",),
@@ -1205,6 +1268,41 @@ def sure_rows(rows: list, surveys: list, header: list) -> list:
             for start, tool, kind, what in SURE_FILES:
                 if label.startswith(start):
                     add(tool, kind, what, tick(where))
+            for rx, tool, kind, what, words in CONFIG_ROWS:
+                m = re.match(rx, label)
+                if m:
+                    add(tool, kind, what, tick(where), (m.groupdict().get("v") or "").strip(), words)
+        for meaning, where in s["hints"].items():  # an entitlement or a setting that opens an Apple service
+            if meaning in HINT_ROWS:
+                tool, what, words = HINT_ROWS[meaning]
+                add(tool, "platform", what, tick(where), "", words)
+        for x in sorted(s["apple"]):
+            if x.startswith("extra CocoaPods pod: "):
+                add(x[21:], "library", "Native iOS pod the app config adds", "`app.json` (expo-build-properties extraPods)")
+        gp = s["gradle_plugins"]
+        if gp & {"com.android.application", "com.android.library"}:
+            add("Android Gradle Plugin", "dev-tool", "Builds the Android app", "`com.android.application` (Gradle plugin)", "",
+                ("com.android.tools.build:gradle", "agp"))
+        if any(x.startswith(("org.jetbrains.kotlin", "kotlin-")) for x in gp):
+            add("Kotlin", "runtime", "Language of the Android app", "Gradle plugin " + ", ".join(f"`{x}`" for x in sorted(gp) if "kotlin" in x)[:200])
+        if "com.google.gms.google-services" in gp:
+            add("Plugin Gradle google-services", "dev-tool", "Reads google-services.json into the Android build",
+                "`com.google.gms.google-services` (Gradle plugin)", "", ("google-services", "com.google.gms:google-services"))
+        migrations = sorted(f for f in s["files_rel"] if re.match(r"(.*/)?supabase/migrations/[^/]+\.sql$", f))
+        if migrations:
+            add("PostgreSQL", "software", "The database behind Supabase, which the migrations change", tick(migrations), "",
+                ("postgres", "postgresql", "supabase postgres"))
+        for (plat, prod), where in products_used(s).items():  # Firebase Authentication, Supabase Realtime...: one row each
+            words = next(w for pl, pr, w, _, _ in PRODUCTS if pr == prod)
+            add(prod, "service", f"The {plat} product the code uses", tick(where), "", words)
+        for mod, where in s["undeclared"].items():  # an import no package file declares, when the package is a sure one
+            if not mod.endswith(" (Python module)"):
+                continue
+            low = mod.split(" (")[0].lower()
+            pkg = PY_ALIAS.get(low, low)
+            if pkg in PY_KNOWN:
+                add(PY_KNOWN[pkg], "library", "Imported by the project's Python scripts; no package file declares it",
+                    f"`import {mod.split(' (')[0]}` in " + tick(where), "", (pkg, low))
         by_ext = {}
         for f in walk(root):
             if f.suffix.lower() in SOURCE_ROWS:
@@ -1639,6 +1737,106 @@ takes the key and never calls Mario: curl does, with the key in MARIO_API_KEY.
   python3 "${TMPDIR:-/tmp}/mario-inventaire.py" --fill "$LIST" "${TMPDIR:-/tmp}/mario-reponse.json"
 """
 
+
+# The products of a platform the code uses, each a row of its own when the project really uses it:
+# (platform, product, other names a row may use, regex over a package name, regex over the code)
+PRODUCTS = [
+    ("Firebase", "Firebase Authentication", ("firebase auth",), r"^@react-native-firebase/auth$|^firebase_auth$|^FirebaseAuth$",
+     r"\bgetAuth\(|\bAuth\.auth\(\)|firebase/auth['\"]|\bimport FirebaseAuth\b|firebase_admin\.auth|admin\.auth\(\)"),
+    ("Firebase", "Firebase Cloud Messaging", ("fcm", "cloud messaging"), r"^@react-native-firebase/messaging$|^firebase_messaging$|^FirebaseMessaging$",
+     r"\bgetMessaging\(|\bMessaging\.messaging\(\)|firebase/messaging['\"]|admin\.messaging\(\)|\bpush\.fcm\b|fcm\.googleapis\.com"),
+    ("Firebase", "Firebase Remote Config", ("remote config",), r"^@react-native-firebase/remote-config$|^firebase_remote_config$|^FirebaseRemoteConfig$",
+     r"\bgetRemoteConfig\(|\bRemoteConfig\.remoteConfig\(\)|firebase/remote-config['\"]|admin\.remoteConfig\(\)"),
+    ("Firebase", "Google Analytics for Firebase", ("firebase analytics",), r"^@react-native-firebase/analytics$|^firebase_analytics$|^FirebaseAnalytics$",
+     r"\bgetAnalytics\(|\bAnalytics\.logEvent\(|firebase/analytics['\"]"),
+    ("Firebase", "Cloud Firestore", ("firestore",), r"^@react-native-firebase/firestore$|^cloud_firestore$|^FirebaseFirestore$",
+     r"\bgetFirestore\(|\bFirestore\.firestore\(\)|firebase/firestore['\"]|admin\.firestore\(\)"),
+    ("Firebase", "Cloud Functions for Firebase", ("cloud functions", "firebase functions"), r"^firebase-functions$|^@react-native-firebase/functions$",
+     r"\bhttpsCallable\(|cloudfunctions\.net"),
+    ("Firebase", "Cloud Storage for Firebase", ("firebase storage",), r"^@react-native-firebase/storage$|^firebase_storage$|^FirebaseStorage$",
+     r"\bgetStorage\(|firebase/storage['\"]"),
+    ("Firebase", "Firebase Crashlytics", ("crashlytics",), r"crashlytics", r"\bCrashlytics\.crashlytics\(\)"),
+    ("Firebase", "Firebase App Check", ("app check", "appcheck"), r"app-?check", r"\binitializeAppCheck\(|\bAppCheck\.appCheck\(\)"),
+    ("Supabase", "Supabase Auth", ("supabase auth", "gotrue"), r"^@supabase/auth-helpers|^@supabase/ssr$|^@supabase/gotrue-js$|^@supabase/auth-js$|^gotrue$",
+     r"\.auth\.(?:signIn\w*|signUp|getUser|getSession|onAuthStateChange)\(|\bsignInWithIdToken\(|\bsignInWithOAuth\("),
+    ("Supabase", "Supabase Database", ("supabase database", "postgrest", "postgres"), r"^@supabase/postgrest-js$",
+     r"\.from\(\s*['\"][a-z_]+['\"]\s*\)\s*\.(?:select|insert|update|upsert|delete)\(|\.rpc\(\s*['\"]"),
+    ("Supabase", "Supabase Realtime", ("supabase realtime",), r"^@supabase/realtime-js$", r"\.channel\(\s*['\"]|postgres_changes"),
+    ("Supabase", "Supabase Storage", ("supabase storage",), r"^@supabase/storage-js$", r"\.storage\s*\.from\("),
+    ("Supabase", "Supabase Edge Functions", ("edge function",), r"^@supabase/functions-js$", r"\.functions\.invoke\(|Deno\.serve\("),
+    ("Supabase", "Supabase Vault", ("supabase vault",), r"^$", r"\bvault\.(?:decrypted_secrets|create_secret|update_secret)\b"),
+    ("Expo", "EAS Update", ("eas update", "expo-updates"), r"^expo-updates$", r"u\.expo\.dev|\beas update\b"),
+    ("Expo", "Expo Push Service", ("expo push",), r"^expo-server-sdk$", r"exp\.host/--/api/v2/push|\bgetExpoPushTokenAsync\("),
+    ("Google", "Google Sign-In", ("google sign",), r"google-signin|^GoogleSignIn$|^google_sign_in$",
+     r"\bGoogleSignin\.|\bGIDSignIn\b|provider:\s*\.google\b|provider:\s*['\"]google['\"]"),
+    ("Google", "Google Play Billing", ("play billing",), r"^com\.android\.billingclient|^billing(-ktx)?$|^react-native-purchases$|^react-native-iap$|^in_app_purchase$", r"\bBillingClient\b"),
+    ("Google", "Google Cloud IAM", ("iam", "service account"), r"^google-auth-library$|^google-auth$", r"\bGoogleAuth\(|service_account\.Credentials"),
+    ("Google", "Google Cloud Run", ("cloud run",), r"^$", r"[a-z0-9-]+\.run\.app\b|\bgcloud run deploy\b"),
+    ("Google", "Vertex AI", ("vertex",), r"^@google-cloud/vertexai$|^google-cloud-aiplatform$", r"aiplatform\.googleapis\.com"),
+    ("Apple", "SKAdNetwork", ("skadnetwork",), r"^$", r"SKAdNetworkItems|SKAdNetworkIdentifier"),
+    ("Apple", "Apple Maps (MapKit)", ("mapkit", "apple maps"), r"^$", r"\bimport MapKit\b|\bMKMapView\b|\bMapPolygon\b"),
+    ("Apple", "Sign in with Apple", ("apple sign",), r"apple-authentication|^sign_in_with_apple$", r"\bASAuthorizationAppleIDProvider\b"),
+    ("Apple", "StoreKit", ("storekit", "in-app purchase"), r"^react-native-purchases$|^react-native-iap$|^expo-in-app-purchases$|^in_app_purchase$", r"\bimport StoreKit\b"),
+    ("Meta", "Meta App Events", ("app events", "facebook sdk"), r"^react-native-fbsdk(-next)?$|^FBSDKCoreKit$|^FacebookCore$|^facebook_app_events$|^com\.facebook\.android:facebook-(android-sdk|core)", r"FacebookAppID|\bAppEvents\.(?:shared|logEvent)|\bAppEventsLogger\b"),
+    ("TikTok", "TikTok Events (Business SDK)", ("tiktok business", "tiktok events"), r"tiktok-business|^TikTokBusinessSDK$|^com\.tiktok\.business", r"business-api\.tiktok\.com|\bTikTokBusiness\b"),
+]
+
+
+# Code patterns a product of another vendor also matches (getAuth( of Clerk, .channel( of Laravel Echo, Deno.serve( of
+# any Deno server): they count only when the project has the platform, a package of it or its config file.
+GATED = {"Firebase Authentication", "Google Analytics for Firebase", "Cloud Storage for Firebase",
+         "Supabase Auth", "Supabase Database", "Supabase Realtime", "Supabase Storage", "Supabase Edge Functions",
+         "Google Cloud IAM"}
+PLATFORM_GATE = {
+    "Firebase": (r"firebase", ("firebase.json", ".firebaserc", "google-services.json", "GoogleService-Info.plist")),
+    "Supabase": (r"supabase|^gotrue$", ()),
+    "Google": (r"google|gcloud", ("app.yaml", "cloudbuild.yaml")),
+}
+# A store's billing only where the app ships to that store (RevenueCat on an iOS-only app is no Play Billing)
+OS_GATE = {"StoreKit": "ios", "Google Play Billing": "android"}
+
+
+def products_used(s: dict) -> dict:
+    """The products of a platform the code uses: {(platform, product): files}, from the package names and the code."""
+    if "_products" in s:
+        return s["_products"]
+    root, found = s["root"], {}
+    names = {}  # full name and last segment are both tried: "@react-native-firebase/auth" and "auth"
+    for m, entries in s["pkgs"].items():
+        for _, n, _, scope in entries:
+            names.setdefault(n.rstrip("/"), [set(), False])
+            if scope != "locked":
+                names[n.rstrip("/")][0].add(m)
+                names[n.rstrip("/")][1] = True
+    files = list(walk(root))
+    rels = [rel(f, root) for f in files]
+    present = {f.name for f in files}
+    app_json = next((read(f) for f in files if rel(f, root) == "app.json"), "")
+    os_ = {"ios": any(r.startswith("ios/") or r.endswith((".swift", "Podfile")) for r in rels) or '"ios"' in app_json,
+           "android": any(r.startswith("android/") or r.endswith((".gradle", ".gradle.kts")) for r in rels) or '"android"' in app_json}
+    has = {p: any(re.search(rx, n, re.I) for n in names) or any(c in present for c in cfg)
+           or (p == "Supabase" and any(r.startswith("supabase/") for r in rels))
+           for p, (rx, cfg) in PLATFORM_GATE.items()}
+    for plat, prod, _, pkg_rx, _ in PRODUCTS:
+        if pkg_rx == "^$" or (prod in OS_GATE and not os_[OS_GATE[prod]]):
+            continue
+        for n, (ms, direct) in names.items():
+            if direct and (re.search(pkg_rx, n, re.I) or re.search(pkg_rx, n.rsplit("/", 1)[-1], re.I)):
+                found.setdefault((plat, prod), set()).update(ms)
+    rxs = [(plat, prod, re.compile(code_rx)) for plat, prod, _, _, code_rx in PRODUCTS
+           if prod not in GATED or has.get(plat, True)]
+    for f, r in zip(files, rels):
+        ext = f.suffix.lower()
+        if not (ext in CODE_EXT or ext in (".plist", ".sql")) or (ext == ".json" and f.name != "app.json"):
+            continue
+        if NOT_CODE.search(r) or NOT_SCRIPT.search(r):
+            continue
+        body = read(f)
+        for plat, prod, rx in rxs:
+            if rx.search(body):
+                found.setdefault((plat, prod), set()).add(r)
+    s["_products"] = found
+    return found
 
 def main():
     for flow in (sys.stdout, sys.stderr):  # Python on Windows would write its own code page to whoever reads this

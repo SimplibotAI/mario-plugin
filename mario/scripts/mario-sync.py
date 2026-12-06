@@ -107,7 +107,7 @@ NOT_TOOL = "## Not a tool"
 NOT_TOOL_NOTE = ("Names the survey saw that are no outside tool of this project (a plain shell command, a word of a "
                  "document, a tool nothing uses any more), each with its reason (`- Name: reason`). Kept in this file only.")
 # The kinds of clue the survey sees but cannot turn into a row alone: step 1 of --connect asks the agent for each one.
-YOURS = ("Command-line tools with no row", "AI model names cited in no row", "Vendor names of the docs and comments with no row",
+YOURS = ("Imported packages with no row", "Code loaded from outside with no row", "Command-line tools with no row", "AI model names cited in no row", "Vendor names of the docs and comments with no row",
          "Products and runtimes the code shows, cited in no row", "CI steps, Docker images and config plugins with no row")
 STUCK = 3  # runs on one step with nothing done: the step opens, and the report says what was left
 ECOSYSTEMS = {"gem": "rubygems"}  # the survey's name to the catalogue's
@@ -468,6 +468,22 @@ def drop(lines: list, items: list, title: str = ASIDE, note: str = ASIDE_NOTE) -
             lines.insert(end, f"- {name}: {why}")
             end += 1
     return lines
+
+
+def squash_name(name: str) -> str:
+    import inventaire as inv
+    return inv.squash(re.sub(r"\s*\(.*", "", name.strip("` ")))
+
+
+def proved_names(root: Path) -> set:
+    """The tools the survey writes alone (packages and sure rows): the names --skip may not set aside."""
+    import inventaire as inv
+    s = inv.survey(root)
+    header = ["tool", "type", "what it does here", "clues", "version", "in mario"]
+    rows = [(1, [""] * len(header), header)]
+    lines = inv.package_rows(rows, [s]) + inv.sure_rows(rows, [s], header)
+    products = {inv.squash(p[1]) for p in inv.PRODUCTS}  # found by a code pattern: a clue, the agent may set it aside
+    return {squash_name(x.split("|")[1]) for x in lines} - {""} - products
 
 
 def undrop(lines: list, names: list, title: str = NOTHING) -> list:
@@ -1145,6 +1161,13 @@ def main():
             if drops:
                 before = md.read_text("utf-8", "replace")
                 write_atomic(md, "\n".join(drop(before.splitlines(), drops)) + "\n")
+            if skips:  # a tool a file of the project proves is no "not a tool": kept, whatever the agent says
+                proved = proved_names(root)
+                kept = [n for n, _ in skips if squash_name(n) in proved]
+                skips = [x for x in skips if squash_name(x[0]) not in proved]
+                if kept:
+                    sys.stderr.write("Mario: not set aside, a file of the project proves each one is used: " + ", ".join(kept)
+                                     + ". Keep its row and say what it does here.\n")
             if skips:
                 before = md.read_text("utf-8", "replace")
                 write_atomic(md, "\n".join(drop(before.splitlines(), skips, NOT_TOOL, NOT_TOOL_NOTE)) + "\n")
