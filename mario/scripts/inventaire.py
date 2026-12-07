@@ -265,7 +265,7 @@ def limit() -> int:
     return 0 if os.environ.get("MARIO_ALL_FILES") == "1" else MAX_FILES
 
 
-MARIO_PARTS = {"inventaire.py", "mario-sync.py", "mario-hooks.py"}
+MARIO_PARTS = {"inventaire.py", "mario-sync.py", "mario-hooks.py", "mario-pr.py"}
 
 
 def _own(d: str, f: str) -> bool:
@@ -1229,7 +1229,7 @@ def lock_versions(root: Path) -> dict:
         if name and EXACT.fullmatch(v):
             out[f"{eco}:{name}"].add(v.lstrip("v") if eco != "go" else v)
     for f in walk(root):
-        if f.name not in LOCK_FILES or root not in f.parents:
+        if not is_lock(f.name) or root not in f.parents:
             continue
         try:
             if f.stat().st_size > 32_000_000:
@@ -1288,6 +1288,76 @@ def lock_versions(root: Path) -> dict:
         elif f.name == "go.sum":
             for m in re.finditer(r"^(\S+) (v[^\s/]+)(?:/go\.mod)? ", t, re.M):
                 add("go", m.group(1), m.group(2).removesuffix("+incompatible"))
+        elif f.name == "pubspec.lock":  # Dart and Flutter (OSV: Pub)
+            for m in re.finditer(r'^  ([A-Za-z0-9_]+):\n(?:    .*\n)*?    version: "?([^"\s]+)', t, re.M):
+                add("pub", m.group(1), m.group(2))
+        elif f.name == "packages.lock.json":  # .NET (OSV: NuGet)
+            try:
+                d = json.loads(t)
+            except ValueError:
+                continue
+            for target in (d.get("dependencies") or {}).values():
+                for k, v in (target or {}).items() if isinstance(target, dict) else ():
+                    if isinstance(v, dict):
+                        add("nuget", k, v.get("resolved"))
+        elif f.name == "gradle.lockfile":  # Java and Kotlin (OSV: Maven, named group:artifact)
+            for m in re.finditer(r"^([\w.-]+:[\w.-]+):([^:=\s]+)=", t, re.M):
+                add("maven", m.group(1), m.group(2))
+        elif f.name == "mix.lock":  # Elixir and Erlang (OSV: Hex)
+            for m in re.finditer(r'^\s*"([\w-]+)":\s*\{:hex,\s*:[\w-]+,\s*"([^"]+)"', t, re.M):
+                add("hex", m.group(1), m.group(2))
+        elif f.name == "Package.resolved":  # Swift Package Manager (OSV: SwiftURL, named by the repository)
+            try:
+                d = json.loads(t)
+            except ValueError:
+                continue
+            for pin in (d.get("pins") or (d.get("object") or {}).get("pins") or []):
+                if isinstance(pin, dict):
+                    url = str(pin.get("location") or pin.get("repositoryURL") or "")
+                    name = re.sub(r"^(?:https?://|git@|ssh://git@)", "", url).replace(":", "/", 1 if url.startswith("git@") else 0)
+                    add("spm", name.removesuffix("/").removesuffix(".git").lower(), (pin.get("state") or {}).get("version"))
+        elif f.name == "renv.lock":  # R (OSV: CRAN)
+            try:
+                d = json.loads(t)
+            except ValueError:
+                continue
+            for k, v in (d.get("Packages") or {}).items():
+                if isinstance(v, dict) and str(v.get("Source") or v.get("Repository") or "").lower() in ("repository", "cran"):
+                    add("cran", v.get("Package") or k, v.get("Version"))
+        elif f.name == "Manifest.toml":  # Julia (OSV: Julia)
+            for m in re.finditer(r'(?m)^\[\[(?:deps\.)?([A-Za-z0-9_]+)\]\]\s*\n(?:(?!\[)[^\n]*\n)*?version\s*=\s*"([^"]+)"', t):
+                add("julia", m.group(1), m.group(2))
+        elif f.name == "cabal.project.freeze":  # Haskell (OSV: Hackage)
+            for m in re.finditer(r"any\.([A-Za-z0-9-]+)\s*==\s*([0-9][0-9.]*)", t):
+                add("hackage", m.group(1), m.group(2))
+        elif f.name == "stack.yaml.lock":
+            for m in re.finditer(r"hackage:\s*([A-Za-z0-9-]+?)-([0-9][0-9.]*)@", t):
+                add("hackage", m.group(1), m.group(2))
+        elif f.name.endswith(".opam.locked"):  # OCaml (OSV: opam)
+            for m in re.finditer(r'"([A-Za-z0-9_-]+)"\s*\{\s*=\s*"v?([0-9][^"]*)"', t):
+                add("opam", m.group(1), m.group(2))
+    return out
+
+
+def image_versions(images) -> dict:
+    """Docker images whose tag is a version OSV knows: Bitnami's (bitnami/postgresql:16.2.0-debian-12-r5 ->
+    bitnami:postgresql 16.2.0). An image's own system packages (Debian, Alpine...) need its content: not read here."""
+    out = defaultdict(set)
+    for im in images or ():
+        m = re.fullmatch(r"(?:[\w.-]+(?::\d+)?/)?bitnami/([a-z0-9][\w.-]*):v?(\d+(?:\.\d+)+)(?:[-_][\w.-]*)?", str(im).strip().lower())
+        if m:
+            out[f"bitnami:{m.group(1)}"].add(m.group(2))
+    return out
+
+
+def action_versions(actions) -> dict:
+    """GitHub Actions pinned to an exact release (actions/checkout@v4.1.1 -> actions:actions/checkout 4.1.1)."""
+    out = defaultdict(set)
+    for a in actions or ():
+        name, _, ref = str(a).partition("@")
+        parts = name.split("/")
+        if len(parts) >= 2 and EXACT.fullmatch(ref) and not name.startswith((".", "docker:")):
+            out[f"actions:{parts[0]}/{parts[1]}".lower()].add(ref.lstrip("v"))
     return out
 
 
@@ -1297,6 +1367,10 @@ def versions_of(root: Path, surveys: list) -> dict:
     out = defaultdict(set)
     for k, v in lock_versions(root).items():
         out[k] |= v
+    for s in surveys:
+        for extra in (image_versions(s.get("images")), action_versions(s.get("actions"))):
+            for k, v in extra.items():
+                out[k] |= v
     for s in surveys:
         for entries in s["pkgs"].values():
             for eco, name, v, scope in entries:
@@ -1854,7 +1928,12 @@ SEND = ("  " + ("%s alerts" % CMD if CMD else ME) + """ --verdict "$LIST" <sheet
 
 LOCK_FILES = {"package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "uv.lock", "poetry.lock",
               "Pipfile.lock", "go.sum", "Cargo.lock", "Gemfile.lock", "composer.lock", "Podfile.lock", "Package.resolved",
-              "pubspec.lock", "packages.lock.json", "gradle.lockfile", "mix.lock"}
+              "pubspec.lock", "packages.lock.json", "gradle.lockfile", "mix.lock", "renv.lock", "Manifest.toml",
+              "cabal.project.freeze", "stack.yaml.lock"}  # and any *.opam.locked (is_lock)
+
+
+def is_lock(name: str) -> bool:
+    return name in LOCK_FILES or name.endswith(".opam.locked")
 
 
 LOCK_TEXTS = {}
@@ -1865,7 +1944,7 @@ def in_locks(root: Path, names: list) -> list:
     tri_projets.py sends a package the list does not name with this check, done here, on the human's machine."""
     key = str(root.resolve())
     if key not in LOCK_TEXTS:  # read once per run, however many alerts ask
-        LOCK_TEXTS[key] = [read(f) for f in walk(root) if f.name in LOCK_FILES or re.fullmatch(r"requirements[\w.-]*\.txt", f.name)]
+        LOCK_TEXTS[key] = [read(f) for f in walk(root) if is_lock(f.name) or re.fullmatch(r"requirements[\w.-]*\.txt", f.name)]
     texts = LOCK_TEXTS[key]
     if not texts:
         return list(names)  # no lock file to look in: absence cannot be proved, the alert stays

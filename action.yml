@@ -1,0 +1,46 @@
+name: Mario check-pr
+description: >-
+  Fails a pull request that adds or changes a package touched by an open Mario alert, or whose new version has a
+  known flaw (OSV.dev). Booby-trapped packages (OSV MAL-...) always fail. One comment, kept up to date.
+author: Simplibot
+branding:
+  icon: shield
+  color: red
+inputs:
+  token:
+    description: The project's CI key (secret MARIO_CI_KEY, made by `mario ci-key`). Empty = OSV.dev only.
+    required: false
+    default: ""
+  fail-on:
+    description: Lowest level that fails the pull request (critical, high, medium, low, never). Traps always fail.
+    required: false
+    default: critical
+  comment:
+    description: Keep one comment up to date on the pull request (needs permissions pull-requests write).
+    required: false
+    default: "true"
+  working-directory:
+    description: Folder of the project inside the repository.
+    required: false
+    default: "."
+  mario-url:
+    description: Mario's address.
+    required: false
+    default: https://marioradar.com
+runs:
+  using: composite
+  steps:
+    - name: Mario check-pr
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        MARIO_CI_KEY: ${{ inputs.token }}
+        MARIO_FAIL_ON: ${{ inputs.fail-on }}
+        MARIO_URL: ${{ inputs.mario-url }}
+        MARIO_COMMENT: ${{ inputs.comment }}
+        GITHUB_TOKEN: ${{ github.token }}
+      run: |
+        # The script itself skips forks and events that are not pull requests (exit 0 with a notice).
+        args=(check .)
+        if [ "$MARIO_COMMENT" = "true" ]; then args+=(--comment); fi
+        python3 "$GITHUB_ACTION_PATH/mario/scripts/mario-pr.py" "${args[@]}"
