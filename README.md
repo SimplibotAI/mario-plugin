@@ -61,7 +61,8 @@ To fix an alert, ask: **"Handle my Mario alerts"**. Your AI does not start fixin
 
 ## Good to know
 
-- **The list** is a file you can read in your project: `MarioTools/MarioDependence.md`.
+- **The list** is a file you can read in your project: `mario/tools.md` (`MarioTools/MarioDependence.md` in a project
+  connected before 07/12/2026: it stays where it is).
 - **Privacy**: it sends the names of tools, never a password, a key or the content of your code.
 - **It never blocks you**: if Mario does not answer, your work goes on.
 - **In Antigravity**, the list is sent right after the deploy command instead of just before, and the reminder about a

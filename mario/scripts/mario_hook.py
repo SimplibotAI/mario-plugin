@@ -3,13 +3,14 @@
 
     mario_hook.py session   SessionStart: the open alerts of the project, one call to Mario at most every 4 hours
     mario_hook.py changed   PostToolUse: a dependency file was edited or a package installed; names the tools that
-                            are not in MarioTools/MarioDependence.md yet (local check, no call)
+                            are not in the list (mario/tools.md) yet (local check, no call)
     mario_hook.py ship      PreToolUse on Bash: before a deploy started by the AI (or a push when the git hook is
-                            not there), runs MarioTools/mario-sync.py (one call only when the list changed)
+                            not there), runs Mario's sync (one call only when the list changed)
 
-It only acts in a project connected to Mario (a MarioTools/MarioDependence.md in the folder or above it). It runs its
-own copies of inventaire.py and mario-sync.py (next to this file, the same as the project's), never a script of the
-opened folder: a cloned repository with a planted MarioTools/ runs nothing. The key stays where mario-sync.py reads it:
+It only acts in a project connected to Mario (a mario/tools.md in the folder or above it; MarioTools/MarioDependence.md
+where the project was connected before 07/12/2026). It runs its own copies of inventaire.py and mario-sync.py (next to
+this file, the same as the project's), never a script of the opened folder: a cloned repository with a planted mario/
+runs nothing. The key stays where mario-sync.py reads it:
 MARIO_API_KEY, else ~/.config/mario/key. It reads names only, never a value.
 """
 from __future__ import annotations
@@ -23,7 +24,7 @@ import sys
 import time
 from pathlib import Path
 
-LIST = "MarioTools/MarioDependence.md"
+LISTS = ("mario/tools.md", "MarioTools/MarioDependence.md")  # today's place, and the one of before 07/12/2026
 EVERY = 4 * 3600  # one call to Mario per project at the start of sessions, at most every 4 hours
 REMIND = 24 * 3600  # the same open alerts are told at most once a day per project; a new alert, at once
 OPEN = re.compile(r"\d+ alert\(s\) still open|\d+ alerte\(s\) encore ouverte")
@@ -67,12 +68,22 @@ def event() -> dict:
 
 
 def root_of(ev: dict) -> Path | None:
-    """The connected project: the first folder holding MarioTools/MarioDependence.md, from here up to 4 levels."""
+    """The connected project: the first folder holding Mario's list, from here up to 4 levels."""
     start = Path(ev.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()).resolve()
     for d in [start, *list(start.parents)[:4]]:
-        if (d / LIST).is_file():
+        if any((d / x).is_file() for x in LISTS):
             return d
     return None
+
+
+def listed(root: Path) -> str:
+    """The list of this project, as people read it: mario/tools.md."""
+    return next((x for x in LISTS if (root / x).is_file()), LISTS[0])
+
+
+def own_copy(root: Path) -> bool:
+    """The project holds Mario's command (what its git hook and its CI run), under today's name or the one of before."""
+    return (root / "mario" / "mario").is_file() or (root / "MarioTools" / "mario-sync.py").is_file()
 
 
 def sync_module():
@@ -96,8 +107,8 @@ def trusted(root: Path) -> bool:
 def trust(folder: str):
     """`mario_hook.py trust <project folder>`, after the human's yes."""
     root = Path(folder).resolve()
-    if not (root / LIST).is_file():
-        print(f"No {LIST} in {root}.")
+    if not any((root / x).is_file() for x in LISTS):
+        print(f"No {LISTS[0]} in {root}.")
     else:
         sync_module().remember(root)
 
@@ -139,7 +150,7 @@ def save(path: Path, data: dict):
 
 def clues(root: Path) -> set:
     """The clues of the project that the list does not explain yet (inventaire.py --check, local, a few seconds)."""
-    out = run(INVENTORY, ["--check", str(root / LIST), str(root)], 20)
+    out = run(INVENTORY, ["--check", str(root / listed(root)), str(root)], 20)
     return {m.group(1) for line in out.splitlines() if (m := CLUE.match(line))}
 
 
@@ -171,7 +182,7 @@ def key_rows(root: Path) -> set:
     sys.dont_write_bytecode = True
     from inventaire import ACCESS, md_rows
     try:
-        names = {str(r.get("tool", "")).strip("` ") for r in md_rows((root / LIST).read_text("utf-8", "replace"))}
+        names = {str(r.get("tool", "")).strip("` ") for r in md_rows((root / listed(root)).read_text("utf-8", "replace"))}
     except OSError:
         return set()
     return {n for n in names if KEY.fullmatch(n) and ACCESS.search(n)}
@@ -183,7 +194,7 @@ def doubles(root: Path) -> set:
     from inventaire import md_rows, squash
     kinds = {}
     try:
-        for r in md_rows((root / LIST).read_text("utf-8", "replace")):
+        for r in md_rows((root / listed(root)).read_text("utf-8", "replace")):
             name, kind = squash(str(r.get("tool", ""))), str(r.get("type", "")).strip("` ").lower()
             kinds.setdefault(name, {}).setdefault(kind, str(r.get("tool", "")).strip("` "))
     except OSError:
@@ -213,7 +224,6 @@ def session(ev: dict):
     if not root:
         return
     tidy()
-    sync = root / "MarioTools" / "mario-sync.py"
     state_path = session_file(ev)
     state = load(state_path)
     if state.get("root") != str(root):  # a new session: what the list leaves out now; `changed` reports what comes after
@@ -224,18 +234,18 @@ def session(ev: dict):
         return
     stamp = CACHE / f"alerts-{key_of(root)}.json"
     last = load(stamp)
-    if not sync.is_file():
+    if not own_copy(root):
         if time.time() - last.get("setup_told", 0) < REMIND:
             return
         save(stamp, {**last, "setup_told": time.time()})
-        context("SessionStart", "This project is connected to Mario (MarioTools/MarioDependence.md) without its update "
+        context("SessionStart", f"This project is connected to Mario ({listed(root)}) without its update "
                 "scripts. When it fits, offer the human once to finish the setup: the mario skill, in update mode.")
         return
     if not trusted(root):
         if time.time() - last.get("trust_told", 0) < REMIND:
             return
         save(stamp, {**last, "trust_told": time.time()})
-        context("SessionStart", "This project holds a Mario list (MarioTools/), but nobody said on this computer that it is theirs: "
+        context("SessionStart", f"This project holds a Mario list ({listed(root)}), but nobody said on this computer that it is theirs: "
                 "nothing is sent. When it fits, ask the human once whether this is their own project, to watch with their "
                 f'Mario account. Only after their yes: python3 "{HERE / "mario_hook.py"}" trust "{root}"')
         return
@@ -280,10 +290,10 @@ def list_changed(ev: dict):
                       "doubles": sorted(set(state.get("doubles", [])) | set(twice))})
     said = []
     if new:
-        said.append(f"{', '.join(f'`{n}`' for n in new)} in {LIST} is a key, not a tool. Put it in the Clues of "
+        said.append(f"{', '.join(f'`{n}`' for n in new)} in {listed(root)} is a key, not a tool. Put it in the Clues of "
                     "its tool's row (add that row if there is none), and remove the row named after the key.")
     if twice:
-        said.append(f"{', '.join(f'`{n}`' for n in twice)} has two rows in {LIST}, a service and its package: one tool, one row. Keep the "
+        said.append(f"{', '.join(f'`{n}`' for n in twice)} has two rows in {listed(root)}, a service and its package: one tool, one row. Keep the "
                     "service row, with the package in its Clues and its version in Version, and remove the package row.")
     context("PostToolUse", "Mario: " + " ".join(said))
 
@@ -298,12 +308,12 @@ def edited(args) -> list:
 def versions(root: Path) -> str:
     """After an install, an update or a lock file edited: the Version cells of the list follow the lock files, with no
     call to Mario (inventaire.py --versions, local); the next push sends the new versions (decided on 06/12/2026)."""
-    out = run(INVENTORY, ["--versions", str(root / LIST), str(root)], 20)
+    out = run(INVENTORY, ["--versions", str(root / listed(root)), str(root)], 20)
     names = [m.group(1) for line in out.splitlines() if (m := CLUE.match(line))]
     if not names:
         return ""
     shown = ", ".join(f"`{n}`" for n in names[:12]) + (f" and {len(names) - 12} more" if len(names) > 12 else "")
-    return (f"Mario: the Version column of {LIST} now holds the installed version of {shown}. Nothing to do: the next "
+    return (f"Mario: the Version column of {listed(root)} now holds the installed version of {shown}. Nothing to do: the next "
             "push sends the new versions to Mario, which then warns about the alerts on these versions.")
 
 
@@ -315,7 +325,7 @@ def changed(ev: dict):
     lock = any(Path(f).name in LOCKS for f in files)
     install = bool(INSTALL.search(command))
     update = install or manifest or lock or bool(UPDATE.search(command))
-    in_list = Path(LIST).name in command or any(Path(LIST).name in f for f in files)
+    in_list = any(x in command or any(f.replace("\\", "/").endswith(x) for f in files) for x in LISTS)
     if in_list and not update:
         return list_changed(ev)
     if not update:
@@ -345,10 +355,18 @@ def changed(ev: dict):
     save(state_path, state)
     items = by_tool(new)
     names = ", ".join(items[:12]) + (f" and {len(items) - 12} more" if len(items) > 12 else "")
-    context("PostToolUse", f"Mario: new clues of outside tools, not in {LIST} yet: {names}. As the Mario section of "
-            "AGENTS.md says, add or complete their rows now, one row per tool (a service and its own package of the same name: one service row), never a row for a key (`python3 MarioTools/inventaire.py --check "
-            "MarioTools/MarioDependence.md .` shows what is left). The next push sends them to Mario."
+    context("PostToolUse", f"Mario: new clues of outside tools, not in {listed(root)} yet: {names}. As the Mario section of "
+            "AGENTS.md says, add or complete their rows now, one row per tool (a service and its own package of the same name: one service row), never a row for a key (`" + checker(root)
+            + f" --check {listed(root)} .` shows what is left). The next push sends them to Mario."
             + (" " + said[len("Mario: "):] if said else ""))
+
+
+def checker(root: Path) -> str:
+    """The survey, as typed from the project: its own copy when the project has one, else the plugin's."""
+    new = listed(root) == LISTS[0]
+    if (root / ("mario/mario" if new else "MarioTools/inventaire.py")).is_file():
+        return "python3 mario/mario scan" if new else "python3 MarioTools/inventaire.py"
+    return f'python3 "{INVENTORY}"'
 
 
 def git_hook_has_mario(cwd: Path) -> bool:
@@ -364,7 +382,7 @@ def git_hook_has_mario(cwd: Path) -> bool:
     hook = hook if hook.is_absolute() else cwd / hook
     for h in (hook, hook.parent.parent / "pre-push"):  # husky 9: .husky/_/pre-push runs .husky/pre-push
         try:
-            if h.is_file() and "mario-sync.py" in h.read_text("utf-8", "replace"):
+            if h.is_file() and re.search(r"mario-sync\.py|mario/mario", h.read_text("utf-8", "replace")):
                 return True
         except OSError:
             pass
@@ -392,7 +410,7 @@ def ship(ev: dict):
     root = root_of(ev)
     if not root:
         return
-    if not (root / "MarioTools" / "mario-sync.py").is_file():  # set up without its update scripts: the skill finishes it
+    if not own_copy(root):  # set up without its update scripts: the skill finishes it
         return
     if not trusted(root):
         return

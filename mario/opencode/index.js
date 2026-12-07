@@ -8,13 +8,14 @@ import { fileURLToPath } from "node:url"
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
 const SKILL = join(ROOT, "skills", "mario", "SKILL.md")
-const LIST = join("MarioTools", "MarioDependence.md")
+// today's place of the list, and the one of a project connected before 07/12/2026
+const LISTS = [join("mario", "tools.md"), join("MarioTools", "MarioDependence.md")]
 const PYTHON = process.platform === "win32" ? "python" : "python3"
 const EDITS = new Set(["edit", "write", "patch", "apply_patch", "multiedit"])
 
-/** A MarioTools/MarioDependence.md here or up to 4 levels above, as mario_hook.py looks for it. */
+/** Mario's list here or up to 4 levels above, as mario_hook.py looks for it. */
 function connected(dir) {
-  for (let i = 0, d = dir; i < 5 && d; i++, d = dirname(d)) if (existsSync(join(d, LIST))) return true
+  for (let i = 0, d = dir; i < 5 && d; i++, d = dirname(d)) if (LISTS.some((l) => existsSync(join(d, l)))) return true
   return false
 }
 

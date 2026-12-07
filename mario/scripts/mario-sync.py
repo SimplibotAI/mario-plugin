@@ -1,37 +1,45 @@
 #!/usr/bin/env python3
-"""Mario sync: keeps MarioTools/MarioDependence.md and the human's Mario account in step, with no AI.
+"""Mario sync: keeps the project's list (mario/tools.md) and the human's Mario account in step, with no AI.
 
-    python3 mario-sync.py --connect [project folder]               (the one command: survey, list, send, check, report)
-    python3 mario-sync.py --connect --drop "Tool: reason" [folder] (same, and sets a tool aside on purpose, with its reason)
-    python3 mario-sync.py --connect --nothing "Tool: reason" [folder]
-                                                                   (a row Mario has no sheet for, and nothing to watch:
-                                                                    a content feed, a web page, the project's own service;
-                                                                    kept in the file only, never shown on Mario's site)
-    python3 mario-sync.py --connect --skip "name, name: reason" [folder]
-                                                                   (names the survey saw that are no outside tool:
-                                                                    written under `## Not a tool`, in the file only)
-    python3 mario-sync.py --connect --confirm [--not "Tool"] [--link "Tool: slug"] [folder]
-                                                                   (the agent read the descriptions of Mario's proposals:
-                                                                    all right, but these; this one is that other sheet)
-    python3 mario-sync.py --connect --project="Name" [folder]      (a first list under this name, or another name after
-                                                                    Mario said the name is taken by another app)
-    python3 mario-sync.py --connect --same-project [folder]        (after the human said this folder IS the app of the
-                                                                    project with that name: the same code elsewhere)
-    python3 mario-sync.py --search "words"                         (10 sheets of Mario's catalogue, with their description)
-    python3 mario-sync.py --key                                    (run by the human, in their own terminal: asks for
-                                                                    the Mario key without showing it, saves it outside
-                                                                    the project)
-    python3 MarioTools/mario-sync.py [project folder]
-    python3 MarioTools/mario-sync.py --pre-push [project folder]   (a git pre-push hook: reads git's refs on stdin)
-    python3 MarioTools/mario-sync.py --force [project folder]      (sends even when nothing changed)
-    python3 MarioTools/mario-sync.py --mine [project folder]       (once per computer, after the human's yes: this
-                                                                    project is theirs, its list may go to their account)
+This file is a part of the `mario` command (https://marioradar.com/install): `mario connect`, `mario sync`,
+`mario login`, `mario trust` and `mario search` run it. It still answers under its own name, with the options of
+before 07/12/2026 (on the right):
+
+    mario connect [project]                          --connect   the one command: survey, list, send, check, report
+    mario connect --drop "Tool: reason" [project]                same, and sets a tool aside on purpose, with its reason
+    mario connect --nothing "Tool: reason" [project]             a row Mario has no sheet for, and nothing to watch: a
+                                                                 content feed, a web page, the project's own service;
+                                                                 kept in the file only, never shown on Mario's site
+    mario connect --skip "name, name: reason" [project]          names the survey saw that are no outside tool: written
+                                                                 under `## Not a tool`, in the file only
+    mario connect --confirm [--not "Tool"] [--link "Tool: slug"] [project]
+                                                                 the agent read the descriptions of Mario's proposals:
+                                                                 all right, but these; this one is that other sheet
+    mario connect --project="Name" [project]                     a first list under this name, or another name after
+                                                                 Mario said the name is taken by another app
+    mario connect --same-project [project]                       after the human said this folder IS the app of the
+                                                                 project with that name: the same code elsewhere
+    mario connect --all-files [project]                          after the human said "continue": the survey reads
+                                                                 every file, past its limit of 60,000; slower
+    mario search "words"                             --search    10 sheets of Mario's catalogue, with their description
+    mario login                                      --key       run by the human, in their own terminal: asks for the
+                                                                 Mario key without showing it, saves it outside the project
+    mario sync [project]                             (no option) sends when something changed
+    mario sync --pre-push [project]                              a git pre-push hook: reads git's refs on stdin
+    mario sync --force [project]                                 sends even when nothing changed
+    mario trust [project]                            --mine      once per computer, after the human's yes: this
+                                                                 project is theirs, its list may go to their account
+
+In a project, Mario's folder is `mario/`: the list `tools.md`, the command `mario` and its parts in `lib/` (what a git
+hook or a CI job runs: `python3 mario/mario sync`), and `.mario-sync.json`. A project connected before 07/12/2026 has
+`MarioTools/MarioDependence.md` and `MarioTools/mario-sync.py` instead: they are read and written where they are, and
+nothing is moved.
 
 A list that came with a copied project (a clone, a download) is somebody else's: without that yes, nothing is sent.
 A CI job needs no yes: its host gives MARIO_API_KEY to the project's own runs only.
 
 One job, all or nothing:
-1. it surveys the project with inventaire.py, next to this file (read only, names only);
+1. it surveys the project with inventaire.py, the part next to this file (read only, names only);
 2. it adds a row for each new package, each new domain the code calls and each tool a file names without a doubt
    (the runtime and its version, a Docker image, a host or a CI config file), In Mario left empty: not watched yet;
 3. when the list changed since the last send, or on a push to main or master, it sends the whole list to Mario in
@@ -47,11 +55,14 @@ description of each proposal and answers with --confirm (yes), --not "Tool" (no:
 
 A row Mario's catalogue does not know (`not found`) gets the agent's judgement too: a real tool worth a sheet gets
 --not "Tool" (`no match`: Mario's team is asked for the sheet), a row with nothing to watch gets --nothing "Tool: reason"
-(`nothing to follow`, and its reason under `## Nothing to follow`). Those rows stay in the file only: their names go
-to Mario in the call so it can say when its catalogue learns one of them, and Mario neither keeps nor shows them.
+(`nothing to follow`, and its reason under `## Nothing to follow`), and a real tool this project does not use gets
+--drop "Tool: reason" (`set aside`, its reason under `## Set aside`, shown to the human). The "nothing to follow"
+names go to Mario in the call so it can say when its catalogue learns one of them, and Mario neither keeps nor shows
+them. A service Mario's check finds that the app only reads as content (a job board it scrapes) gets --nothing too,
+with no row: Mario then shows it to the human as "read as content", not as missing.
 
 --connect is the same job said out loud, for the first time or any time an agent wants the whole picture: it writes
-the list when the project has none, always sends (it never marks the project as the human's: that is --mine, after
+the list when the project has none, always sends (it never marks the project as the human's: that is `mario trust`, after
 their yes), and prints ONE step, the first that is not done, with the command that leads to the next one:
 1 complete the list (what the survey saw and cannot decide alone, the rows nobody described), 2 confirm Mario's
 proposals, 3 sort the rows Mario does not know and what its check found missing, 4 done. A step stays shut until it
@@ -86,7 +97,12 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-LIST = "MarioDependence.md"
+DIR, LIST = "mario", "tools.md"  # Mario's folder in a project and its list, since 07/12/2026
+OLD_DIR, OLD_LIST = "MarioTools", "MarioDependence.md"  # before: read and written in place where a project has them
+CMD = os.environ.get("MARIO_CMD", "").strip()  # set by the `mario` command: the commands printed are then its own
+ME = f"python3 {OLD_DIR}/mario-sync.py" if HERE.name == OLD_DIR else f'python3 "{HERE / "mario-sync.py"}"'
+SHOWN = f"{DIR}/{LIST}"  # the list as the sentences name it; main() sets it for the project at hand
+AT = ""  # the project, as the last word of a printed command, when it is not the folder the command is typed from
 STATE = ".mario-sync.json"  # the fingerprint of the last list sent: names only, safe to commit or to ignore
 LOCK = ".mario-sync.lock"
 # the projects the human said are theirs on this computer, one path per line: nothing is sent for the others
@@ -104,11 +120,12 @@ NOTHING_NOTE = ("Tools this project uses that give Mario nothing to watch (a con
                 "project's own service, a generic word), each with its reason (`- Tool: reason`). Kept in this file "
                 "only: Mario's site never keeps or shows them. Each run asks Mario whether its catalogue knows one now.")
 NOTHING_CELL = "nothing to follow"
+ASIDE_CELL = "set aside"  # a row --drop set aside: settled, step 3 no longer asks for it (07/12/2026)
 NOT_TOOL = "## Not a tool"
 NOT_TOOL_NOTE = ("Names the survey saw that are no outside tool of this project (a plain shell command, a word of a "
                  "document, a tool nothing uses any more), each with its reason (`- Name: reason`). Kept in this file only.")
 # The kinds of clue the survey sees but cannot turn into a row alone: step 1 of --connect asks the agent for each one.
-YOURS = ("Imported packages with no row", "Code loaded from outside with no row", "Command-line tools with no row", "AI model names cited in no row", "Vendor names of the docs and comments with no row",
+YOURS = ("Imported packages with no row", "Code loaded from outside with no row", "Command-line tools with no row", "AI model names cited in no row", "Variable names that no row explains", "Vendor names of the docs and comments with no row",
          "Products and runtimes the code shows, cited in no row", "CI steps, Docker images and config plugins with no row")
 STUCK = 3  # runs on one step with nothing done: the step opens, and the report says what was left
 ECOSYSTEMS = {"gem": "rubygems"}  # the survey's name to the catalogue's
@@ -130,70 +147,130 @@ NO_MATCH = "no match"
 TEXT = {
     "en": {"added": "{n} new tool(s) now watched: {names}.",
            "toconfirm": "{n} tool(s) matched by name, not watched until checked. Ask your AI: \"confirm Mario's proposals\" "
-                        "(python3 MarioTools/mario-sync.py --connect).",
+                        "({connect}).",
            "unknown": "{n} new tool(s) not in Mario's catalogue yet (asked for): {names}.",
            "open": "{n} alert(s) still open. Ask your AI: \"handle my Mario alerts\".",
            "new": "just added",
            "written": "{f} updated ({n} row(s)): keep it in your next commit.",
            "copied": "this project came with a Mario list, not linked to your account on this computer: nothing sent. "
-                     "If it is yours: python3 MarioTools/mario-sync.py --mine (an AI asks its human first).",
+                     "If it is yours: {trust} (an AI asks its human first).",
            "nokey": "no key (MARIO_API_KEY, or the file ~/.config/mario/key): nothing sent.",
            "down": "not reachable ({why}): nothing marked as sent, the next run sends again.",
            "refused": "Mario refused the list ({why}): nothing marked as sent.",
            "broken": "skipped ({why}).",
            "trouble": "NOT updated: {why}",
            "fix": "  To fix: {fix}",
-           "checkall": "  Check everything (script, key, hook): python3 MarioTools/mario-hooks.py check",
+           "checkall": "  Check everything (script, key, hook): {doctor}",
            "since": "  Broken since {since} ({runs} run(s) in a row). Mario's dashboard shows it too.",
            "back": "working again (it was broken since {since}).",
-           "fix_inv": "put inventaire.py next to mario-sync.py: curl -fsSo MarioTools/inventaire.py {url}/inventaire.py",
-           "fix_key": "save the key once on this computer: python3 MarioTools/mario-sync.py --key (or set MARIO_API_KEY "
+           "fix_inv": "a part of Mario is missing next to mario-sync.py (inventaire.py). Get it back: {getinv}",
+           "fix_key": "save the key once on this computer: {login} (or set MARIO_API_KEY "
                       "in the CI's secrets)",
-           "fix_refused": "read Mario's reason above; a 401 is a wrong or old key: python3 MarioTools/mario-sync.py --key",
+           "fix_refused": "read Mario's reason above; a 401 is a wrong or old key: {login}",
            "fix_down": "nothing to do if it is a short outage: the next run sends again",
-           "fix_list": "the list MarioTools/MarioDependence.md lost its table: ask your AI \"reconnect Mario\" "
-                       "(python3 MarioTools/mario-sync.py --connect)",
-           "fix_nolist": "get the list back from git (git checkout -- MarioTools/MarioDependence.md), or ask your AI "
+           "fix_list": "the list {list} lost its table: ask your AI \"reconnect Mario\" "
+                       "({connect})",
+           "fix_nolist": "get the list back from git (git checkout -- {list}), or ask your AI "
                          "\"reconnect Mario\"",
-           "fix_other": "ask your AI: \"Mario's sync is broken, fix it\" (python3 MarioTools/mario-hooks.py check)"},
+           "fix_other": "ask your AI: \"Mario's sync is broken, fix it\" ({doctor})"},
     "fr": {"added": "{n} nouvel(s) outil(s) suivi(s) : {names}.",
            "toconfirm": "{n} outil(s) reconnu(s) par leur nom, pas suivis tant que personne n'a vérifié. Demande à ton IA : "
-                        "« confirme les propositions de Mario » (python3 MarioTools/mario-sync.py --connect).",
+                        "« confirme les propositions de Mario » ({connect}).",
            "unknown": "{n} nouvel(s) outil(s) pas encore dans le catalogue de Mario (demande faite) : {names}.",
            "open": "{n} alerte(s) encore ouverte(s). Demande à ton IA : « traite mes alertes Mario ».",
            "new": "ajouté à l'instant",
            "written": "{f} mis à jour ({n} ligne(s)) : garde-le dans ton prochain commit.",
            "copied": "ce projet contient une liste Mario, pas reliée à ton compte sur cet ordinateur : rien d'envoyé. "
-                     "S'il est à toi : python3 MarioTools/mario-sync.py --mine (une IA demande d'abord à son humain).",
+                     "S'il est à toi : {trust} (une IA demande d'abord à son humain).",
            "nokey": "pas de clé (MARIO_API_KEY, ou le fichier ~/.config/mario/key) : rien d'envoyé.",
            "down": "injoignable ({why}) : rien n'est marqué envoyé, le prochain passage renvoie.",
            "refused": "Mario a refusé la liste ({why}) : rien n'est marqué envoyé.",
            "broken": "passé ({why}).",
            "trouble": "PAS mis à jour : {why}",
            "fix": "  Pour réparer : {fix}",
-           "checkall": "  Tout vérifier (script, clé, hook) : python3 MarioTools/mario-hooks.py check",
+           "checkall": "  Tout vérifier (script, clé, hook) : {doctor}",
            "since": "  En panne depuis le {since} ({runs} passage(s) de suite). Le tableau de bord de Mario l'affiche aussi.",
            "back": "remarche (en panne depuis le {since}).",
-           "fix_inv": "mets inventaire.py à côté de mario-sync.py : curl -fsSo MarioTools/inventaire.py {url}/inventaire.py",
-           "fix_key": "range la clé une fois sur cet ordinateur : python3 MarioTools/mario-sync.py --key (ou MARIO_API_KEY "
+           "fix_inv": "il manque un morceau de Mario à côté de mario-sync.py (inventaire.py). Pour le remettre : {getinv}",
+           "fix_key": "range la clé une fois sur cet ordinateur : {login} (ou MARIO_API_KEY "
                       "dans les secrets de la CI)",
-           "fix_refused": "lis la raison de Mario ci-dessus ; un 401 est une clé fausse ou ancienne : python3 MarioTools/mario-sync.py --key",
+           "fix_refused": "lis la raison de Mario ci-dessus ; un 401 est une clé fausse ou ancienne : {login}",
            "fix_down": "rien à faire si c'est une courte coupure : le prochain passage renvoie",
-           "fix_list": "la liste MarioTools/MarioDependence.md a perdu son tableau : demande à ton IA « rebranche Mario » "
-                       "(python3 MarioTools/mario-sync.py --connect)",
-           "fix_nolist": "reprends la liste dans git (git checkout -- MarioTools/MarioDependence.md), ou demande à ton IA "
+           "fix_list": "la liste {list} a perdu son tableau : demande à ton IA « rebranche Mario » "
+                       "({connect})",
+           "fix_nolist": "reprends la liste dans git (git checkout -- {list}), ou demande à ton IA "
                          "« rebranche Mario »",
-           "fix_other": "demande à ton IA : « la synchro Mario est en panne, répare-la » (python3 MarioTools/mario-hooks.py check)"},
+           "fix_other": "demande à ton IA : « la synchro Mario est en panne, répare-la » ({doctor})"},
 }
 
 
+def cmd(new: str, old: str) -> str:
+    """A command to print: `mario <new>` under the `mario` command, the spelling of before when this file is run by
+    its own name (the instructions and the hooks written before 07/12/2026)."""
+    return f"{CMD} {new}" if CMD else old
+
+
+def home_of(root: Path) -> Path:
+    """Mario's folder in a project: mario/ once its list is there, MarioTools/ where a project was connected before
+    07/12/2026 (kept in place, never moved in silence). For a first list: mario/ under the `mario` command,
+    MarioTools/ when this file is run by its own name, as the instructions of before say."""
+    if (root / DIR / LIST).is_file():
+        return root / DIR
+    if (root / OLD_DIR).is_dir():
+        return root / OLD_DIR
+    if (root / DIR).exists() and not (root / DIR).is_dir():
+        return root / OLD_DIR  # a file named mario at the root (a program of the project) leaves no room for the folder
+    return root / (DIR if CMD else OLD_DIR)
+
+
+def list_of(root: Path) -> Path:
+    home = home_of(root)
+    return home / (LIST if home.name == DIR else OLD_LIST)
+
+
+def shown(root: Path) -> str:
+    """The list's path inside the project, as people read it: mario/tools.md."""
+    home = home_of(root)
+    return f"{home.name}/{LIST if home.name == DIR else OLD_LIST}"
+
+
+def words() -> dict:
+    """What the sentences of TEXT name: each command as it is typed from here, and the list's path."""
+    hooks = ME.replace("mario-sync.py", "mario-hooks.py")
+    return {"connect": cmd("connect" + AT, ME + " --connect"), "trust": cmd("trust" + AT, ME + " --mine"),
+            "login": cmd("login", ME + " --key"), "doctor": cmd("doctor" + AT, hooks + " doctor"), "list": SHOWN,
+            "getinv": (f"curl -fsSL {URL}/install | sh, then, for a project's own copy: {CMD} hooks install files{AT}" if CMD
+                       else f'curl -fsSo "{HERE / "inventaire.py"}" {URL}/inventaire.py')}
+
+
+def place(root: Path):
+    """For the project at hand: how the sentences name the list, and, when no `mario` command started this run (the
+    plugin's copy, a part run by its file name), the project's own copy as the command to type from its root."""
+    global SHOWN, CMD, ME, AT
+    SHOWN = shown(root)
+    if CMD:
+        try:  # typed from elsewhere: every command printed names the project, so that it lands in the same one
+            AT = "" if root.resolve() == Path.cwd().resolve() else f' "{root}"'
+        except OSError:
+            AT = f' "{root}"'
+        return
+    if home_of(root).name == DIR and (root / DIR / "mario").is_file():
+        CMD = f"python3 {DIR}/mario"
+    elif (root / OLD_DIR / "mario-sync.py").is_file():
+        ME = f"python3 {OLD_DIR}/mario-sync.py"
+
+
+def text(lang: str, k: str, **kw) -> str:
+    return TEXT[lang][k].format(**{**words(), **kw})
+
+
 def say(lang: str, k: str, **kw):
-    print("Mario: " + TEXT[lang][k].format(**kw), file=sys.stderr)
+    print("Mario: " + text(lang, k, **kw), file=sys.stderr)
 
 
 def read_state(root: Path) -> dict:
     try:
-        d = json.loads((root / "MarioTools" / STATE).read_text("utf-8"))
+        d = json.loads((home_of(root) / STATE).read_text("utf-8"))
         return d if isinstance(d, dict) else {}
     except (OSError, ValueError):
         return {}
@@ -221,7 +298,7 @@ def tell_mario(lines: list, why, state: dict):
 
 
 def result(what: str):
-    """For `mario-hooks.py check`: the outcome of this run, in the file it names (never judged on printed words)."""
+    """For `mario doctor`: the outcome of this run, in the file it names (never judged on printed words)."""
     f = os.environ.get("MARIO_SYNC_RESULT")
     if f:
         try:
@@ -233,26 +310,26 @@ def result(what: str):
 def trouble(root: Path, lang: str, why: str, fix: str = "fix_other", tell: bool = True, told: str | None = None):
     """A run that could not update Mario says it loudly (problem 7 of the real test: a sync that broke in silence left
     a project unwatched): three lines anyone sees in the push or deploy output, a warning on the CI's page, the
-    breakdown kept in MarioTools/.mario-sync.json (the AI reads it at the next --connect) and sent to the dashboard.
+    breakdown kept in .mario-sync.json, in Mario's folder (the AI reads it at the next --connect) and sent to the dashboard.
     It still never stops a push or a deploy: the exit code stays 0. `told` is what leaves the computer when `why`
     may hold a local path (an exception's text): the dashboard gets it, the full `why` stays here."""
     why = " ".join(str(why).split())[:200]
     result("broken")
     print("Mario: " + "!" * 60, file=sys.stderr)
     say(lang, "trouble", why=why)
-    print("Mario:" + TEXT[lang]["fix"].format(fix=TEXT[lang][fix].format(url=URL)), file=sys.stderr)
+    print("Mario:" + text(lang, "fix", fix=text(lang, fix)), file=sys.stderr)
     state = read_state(root)
     p = state.get("panne") if isinstance(state.get("panne"), dict) else {}
     now = datetime.now().isoformat(timespec="minutes")
     runs = int(p.get("runs") or 0) + 1 if isinstance(p.get("runs"), int) else 1
     since = p.get("since") if isinstance(p.get("since"), str) else now
     if runs > 1:
-        print("Mario:" + TEXT[lang]["since"].format(since=since.replace("T", " "), runs=runs), file=sys.stderr)
-    print("Mario:" + TEXT[lang]["checkall"], file=sys.stderr)
+        print("Mario:" + text(lang, "since", since=since.replace("T", " "), runs=runs), file=sys.stderr)
+    print("Mario:" + text(lang, "checkall"), file=sys.stderr)
     print("Mario: " + "!" * 60, file=sys.stderr)
     if os.environ.get("GITHUB_ACTIONS"):  # shown on the run's page, not only in its log
         print(f"::warning title=Mario not updated::{why}")
-    tools = root / "MarioTools"
+    tools = home_of(root)
     if tools.is_dir():
         state["panne"] = {"since": since, "last": now, "why": why, "runs": runs}
         try:
@@ -261,7 +338,7 @@ def trouble(root: Path, lang: str, why: str, fix: str = "fix_other", tell: bool 
             pass
     if tell and fix != "fix_down":  # Mario out of reach, or a key it refuses: no one to tell
         try:
-            lines = (tools / LIST).read_text("utf-8", "replace").splitlines()
+            lines = list_of(root).read_text("utf-8", "replace").splitlines()
         except OSError:
             lines = []
         tell_mario(lines, " ".join(str(told).split())[:200] if told else why, state)
@@ -296,7 +373,7 @@ def save_key():
     in a command, never in a conversation with an AI."""
     import getpass
     if not sys.stdin.isatty():
-        sys.stderr.write("Mario: --key is typed by the human, in their own terminal (it asks for the key without showing it). "
+        sys.stderr.write(f"Mario: {cmd('login', '--key').strip()} is typed by the human, in their own terminal (it asks for the key without showing it). "
                          "An agent never types, reads or asks for the key.\n")
         return
     k = getpass.getpass("Mario key (hidden; it is on your dashboard, marioradar.com): ").strip()
@@ -316,13 +393,38 @@ def save_key():
     print(f"Mario: key saved in {f} (outside your projects, readable by you only).")
 
 
+def above(cwd: Path) -> Path:
+    """The project the current folder belongs to: the nearest folder, from here up to four levels above (never above
+    the home folder), that has a Mario list. Typed from src/ or ios/, a command then lands in the project, never in a
+    second list beside the code. No list above: the current folder."""
+    try:
+        home = Path.home().resolve()
+    except (OSError, RuntimeError):
+        home = None
+    d = cwd
+    for _ in range(5):
+        if (d / DIR / LIST).is_file() or (d / OLD_DIR / OLD_LIST).is_file():
+            if d != cwd:
+                print(f"Mario: project: {d} (its list is above this folder; for this folder alone, end the command "
+                      f"with a dot)", file=sys.stderr)
+            return d
+        if d == home or d.parent == d:
+            break
+        d = d.parent
+    return cwd
+
+
 def root_of(arg: str | None) -> Path:
-    """The project: the folder given, else the one this script sits in (MarioTools/..), else the current one."""
+    """The project: the folder given, else the one this file sits in (mario/lib/, or MarioTools/ before), else the
+    one the current folder belongs to. The folder of the installed command is named mario too: it is a project only
+    with a list in it."""
     if arg:
         return Path(arg).resolve()
-    if HERE.name == "MarioTools":
+    if HERE.name == OLD_DIR:
         return HERE.parent
-    return Path.cwd()
+    if HERE.name == "lib" and HERE.parent.name == DIR and (HERE.parent / LIST).is_file():
+        return HERE.parent.parent
+    return above(Path.cwd().resolve())
 
 
 def known() -> list:
@@ -419,7 +521,7 @@ def sorted_rows(rows: list) -> tuple:
         v, name = cell_of(c, h), name_of(c, h)
         if SLUG.match(v) and v != "not-found":
             ok.append(v)
-        elif not name or v.lower() == NOTHING_CELL:
+        elif not name or v.lower() in (NOTHING_CELL, ASIDE_CELL):
             continue
         elif v.lower() == NO_MATCH:
             none.append(name)
@@ -462,7 +564,7 @@ def fill(lines: list, rows: list, d: dict) -> tuple:
     linked, proposed, maybe, missing = [], [], [], []
     for i, c, h in rows:
         col, v, name = h.index("in mario"), cell_of(c, h), name_of(c, h)
-        if (SLUG.match(v) and v != "not-found" and key(v) not in unknown) or v.lower() in (NO_MATCH, NOTHING_CELL) or not name:
+        if (SLUG.match(v) and v != "not-found" and key(v) not in unknown) or v.lower() in (NO_MATCH, NOTHING_CELL, ASIDE_CELL) or not name:
             continue
         p = props.get(key(name)) or {}
         services = [x for x in p.get("services") or [] if isinstance(x, dict) and x.get("slug")]
@@ -487,7 +589,7 @@ def fill(lines: list, rows: list, d: dict) -> tuple:
 def search(q: str):
     k = key()
     if not k:
-        print("Mario: no key. The human runs, in their own terminal: python3 mario-sync.py --key")
+        print("Mario: no key. The human runs, in their own terminal: " + cmd("login", ME + " --key"))
         return
     req = urllib.request.Request(URL + "/api/v1/services?q=" + urllib.parse.quote(q),
                                  headers={"Authorization": f"Bearer {k}", "User-Agent": "mario-sync/1"})
@@ -609,35 +711,47 @@ def inherit_nothing(lines: list, rows: list):
     `## Nothing to follow` takes that judgement: the same name on another line (a second address of one feed) must
     not go to Mario as a tool with no sheet."""
     import inventaire as inv
-    names = {inv.squash(x["nom"]) for x in set_aside("\n".join(lines), NOTHING)}
+    text = "\n".join(lines)
+    judged = {inv.squash(x["nom"]): NOTHING_CELL for x in set_aside(text, NOTHING)}
+    judged.update({inv.squash(x["nom"]): ASIDE_CELL for x in set_aside(text, ASIDE)})  # the same for `## Set aside`
     n = 0
-    for i, c, h in rows if names else ():
+    for i, c, h in rows if judged else ():
         v = c[h.index("in mario")].strip().lower()
-        if v in ("", "not found", NO_MATCH) and inv.squash(name_of(c, h)) in names:
-            c[h.index("in mario")] = NOTHING_CELL
+        k = inv.squash(name_of(c, h))
+        if v in ("", "not found", NO_MATCH) and k in judged:
+            c[h.index("in mario")] = judged[k]
             lines[i] = "| " + " | ".join(c[:len(h)]) + " |"
             n += 1
     return n
 
 
-def nothing_rows(lines: list, items: list) -> list:
-    """Marks these rows `nothing to follow` and writes their reason under `## Nothing to follow`. Returns the names it
-    found no row for (nothing is written then)."""
+def mark_rows(lines: list, names: list, cell: str, keep_followed: bool = False) -> list:
+    """Writes `cell` in the In Mario cell of the rows of these names. Returns the names it found no row for.
+    keep_followed: a row that holds a plain slug keeps it (--drop never stops the alerts of a followed row)."""
     import inventaire as inv
-    if not items:
-        return []
-    want = {inv.squash(n): (n, why) for n, why in items}
-    rows, seen = inv.rows_from(lines), set()
-    for i, c, h in rows:
+    want = {inv.squash(n): n for n in names}
+    seen = set()
+    for i, c, h in inv.rows_from(lines) if want else ():
         k = inv.squash(name_of(c, h))
         if k in want:
-            c[h.index("in mario")] = NOTHING_CELL
-            lines[i] = "| " + " | ".join(c[:len(h)]) + " |"
             seen.add(k)
-    lost = [n for k, (n, _) in want.items() if k not in seen]
-    if not lost:
-        lines[:] = drop(lines, [want[k] for k in seen], NOTHING, NOTHING_NOTE)
-    return lost
+            v = cell_of(c, h)
+            if keep_followed and SLUG.match(v) and v != "not-found":
+                continue
+            c[h.index("in mario")] = cell
+            lines[i] = "| " + " | ".join(c[:len(h)]) + " |"
+    return [n for k, n in want.items() if k not in seen]
+
+
+def nothing_rows(lines: list, items: list) -> list:
+    """Marks these rows `nothing to follow` and writes their reason under `## Nothing to follow`. A name with no row
+    (a service Mario's check found, that the app only reads as content) is written under the section all the same:
+    it answers the check. Returns those names, so the agent is told."""
+    if not items:
+        return []
+    norow = mark_rows(lines, [n for n, _ in items], NOTHING_CELL)
+    lines[:] = drop(lines, items, NOTHING, NOTHING_NOTE)
+    return norow
 
 
 def empty_table(lines: list):
@@ -716,8 +830,8 @@ def code_print(root: Path):
 def sync(root: Path, force: bool, connect: bool = False, same: bool = False):
     """The whole job. Returns, for --connect, what its report needs (None when nothing was sent)."""
     import inventaire as inv
-    tools_dir = root / "MarioTools"
-    md = tools_dir / LIST
+    tools_dir = home_of(root)
+    md = list_of(root)
     if not md.is_file():
         return  # this project is not on Mario: nothing to say
     state_f = tools_dir / STATE
@@ -754,7 +868,8 @@ def sync(root: Path, force: bool, connect: bool = False, same: bool = False):
     clues, where = clues_of(surveys)
     aside = set_aside("\n".join(lines))
     # Mario's limits: 2000 names, 120 characters each (a longer one would refuse the whole call)
-    nothing = sorted({" ".join(name_of(c, h).split())[:120] for _, c, h in rows if cell_of(c, h).lower() == NOTHING_CELL} - {""})[:2000]
+    nothing = sorted(({" ".join(name_of(c, h).split())[:120] for _, c, h in rows if cell_of(c, h).lower() == NOTHING_CELL}
+                      | {" ".join(x["nom"].split())[:120] for x in set_aside("\n".join(lines), NOTHING)}) - {""})[:2000]
     versions = inv.versions_of(root, surveys)  # the versions installed: a new version is a new call (06/12/2026)
     inherited = (inherited or 0) + len(inv.refresh_versions(lines, rows, versions))  # and the Version cells follow an update by themselves
     names = inv.names_of(rows)  # the exact names Mario keeps per project, to sort its alerts
@@ -829,7 +944,9 @@ def sync(root: Path, force: bool, connect: bool = False, same: bool = False):
     more = hashlib.sha256(json.dumps([clues, aside, ask2, none2, nothing, inv.names_of(rows), versions], sort_keys=True).encode()).hexdigest()[:16]
     sent_print = fingerprint(inv.project_of(lines, md), tools2, more)
     # a row set to "nothing to follow" whose name Mario's catalogue knows now: said once per new sheet, not every run
-    known_ = [x for x in d.get("rien_a_suivre_connus") or [] if isinstance(x, dict) and x.get("demande") in nothing]
+    # (rows only: a name with no row answered Mario's check, the agent judged it seeing the sheet)
+    rowed = {" ".join(name_of(c, h).split())[:120] for _, c, h in rows if cell_of(c, h).lower() == NOTHING_CELL}
+    known_ = [x for x in d.get("rien_a_suivre_connus") or [] if isinstance(x, dict) and x.get("demande") in rowed]
     known = {x["demande"]: sorted(str(s.get("slug")) for s in x.get("services") or [] if isinstance(s, dict))
              for x in known_}
     told = state.get("told") if isinstance(state.get("told"), dict) else {}
@@ -843,7 +960,7 @@ def sync(root: Path, force: bool, connect: bool = False, same: bool = False):
                                           **({"step": state["step"]} if isinstance(state.get("step"), dict) else {}),
                                           # the human's answer to the menu of mario-hooks.py, and the triggers it set:
                                           # kept across sends
-                                          **{k: state[k] for k in ("menu_answered", "refused", "declencheurs") if k in state}}) + "\n")
+                                          **{k: state[k] for k in ("menu_answered", "refused", "declencheurs", "all_files") if k in state}}) + "\n")
 
     # 4. what the human needs to know, and only that
     fresh = sorted({s.get("nom") or s.get("slug") for t, s in linked if inv.squash(t) in new_names})
@@ -935,11 +1052,19 @@ def report(root: Path, r: dict | None):
     """What --connect says: one step, the first that is not done, and the command that leads to the next one."""
     import inventaire as inv
     here = Path(__file__).resolve()
-    again = f'python3 "{here}" --connect "{root}"'
+
+    def go(opts: str = "") -> str:
+        """The same command again, with these options."""
+        o = opts + " " if opts else ""
+        return cmd(f'connect {o}"{root}"', f'python3 "{here}" --connect {o}"{root}"')
+
+    again = go()
+    login = cmd("login", f'python3 "{here}" --key')
+    scan = cmd("scan", f'python3 "{here.parent / "inventaire.py"}"')
     if not r:
         print("Mario: nothing was sent (see the line above). Fix it, then run the same command again:\n  " + again)
         if not key():
-            print(f'No key: ask your human to run, in their own terminal:\n  python3 "{here}" --key\n'
+            print(f'No key: ask your human to run, in their own terminal:\n  {login}\n'
                   "It asks for their Mario key without showing it. Never ask them to paste the key to you, never put it in a command.")
         return
     if r.get("refused") == "projet_existant":
@@ -951,9 +1076,9 @@ never merged in silence (one would replace the other's list).
 Ask your human, in one sentence: "Mario already has a project named {r['project']}. Is this folder the same app
 (the same code in another folder), or another app?" Then run ONE of these:
 - another app (the usual case: another platform, another product): give it its own name
-  {again.replace(' --connect ', ' --connect --project="<its own name>" ')}
+  {go('--project="<its own name>"')}
 - the same app: this folder joins that project, and its list replaces the one Mario had
-  {again.replace(' --connect ', ' --connect --same-project ')}
+  {go('--same-project')}
 
 Mario said: {r['why']}""")
         return
@@ -981,6 +1106,16 @@ Mario said: {r['why']}""")
               "on purpose (another platform, a fork), nothing to do.")
     print(f"Followed by Mario: {cov.get('services_suivis', 0)} services, from {cov.get('reconnus', 0)} rows of the list. "
           f"Rows Mario's catalogue does not know yet: {cov.get('non_suivis', 0)}.\n")
+    for cut in [x["cut"] for x in r["surveys"] if x.get("cut")]:  # said at every step, until the human answered
+        print(f"""## Not everything was read: tell your human now
+
+{inv.cut_note(cut)}
+Say it to your human in one or two sentences, in their words: how many files were not read, in which folders, and
+that the tools those files use are not on the list yet. Then ask: "Shall I read the rest?" If they say yes or
+continue, run:
+  {go('--all-files')}
+If they say no, go on with the steps below: the folders stay unread, and this note comes back at every run.
+""")
     names = {1: "complete the list", 2: "confirm Mario's proposals", 3: "sort the rows Mario does not know", 4: "done"}
     if not in_ci():
         print(f"Step {n} of 4: {names[n]}. One step at a time: this report holds this step only. The next one comes "
@@ -1029,7 +1164,7 @@ Mario said: {r['why']}""")
 - it belongs to a row that exists: add the name, in backticks, to the Clues of that row;
 - it is no outside tool (a plain shell command, a word of a document, a tool nothing uses any more): one command,
   several names at once:
-  {again.replace(' --connect ', f' --connect --skip "{first}: <reason>" ')}
+  {go(f'--skip "{first}: <reason>"')}
 While you read, also add the row of any outside tool that is in none of these lists (a server host, a deploy tool, a
 service called through a proxy). Then run again:
   {again}
@@ -1065,12 +1200,12 @@ service called through a proxy). Then run again:
             print(f"""
 Answer in one command (nothing is followed before):
 - every proposal is the right tool:
-  {again.replace(' --connect ', ' --connect --confirm ')}
+  {go('--confirm')}
 - all but some (a wrong one becomes `no match`, and is not followed):
-  {again.replace(' --connect ', f' --connect --confirm --not "{first}" ')}
+  {go(f'--confirm --not "{first}"')}
 - a wrong one has its real sheet elsewhere: look for it, then link it by its slug:
-  python3 "{here}" --search "<a word of the tool's name>"
-  {again.replace(' --connect ', f' --connect --confirm --link "{first}: <slug>" ')}
+  {cmd("search", f'python3 "{here}" --search')} "<a word of the tool's name>"
+  {go(f'--confirm --link "{first}: <slug>"')}
 Several --not and --link in one command are fine. Never confirm a proposal whose description is another product.
 """)
             if not every:
@@ -1096,11 +1231,11 @@ Several --not and --link in one command are fine. Never confirm a proposal whose
 For each row, decide:
 - a real tool the project depends on (a library, an online service or API it calls, a platform): Mario's team
   should make its sheet. Say so, and Mario adds it to the tools it is asked for:
-  {again.replace(' --connect ', f' --connect --not "{first}" ')}
+  {go(f'--not "{first}"')}
 - not a tool at all, so nothing to watch (a content feed or a news site the app reads, a web page it scrapes or
   links to, the project's own service, a type-only package, a generic word): keep it in this file only, with its kind
   and reason. Mario's site never shows it:
-  {again.replace(' --connect ', f' --connect --nothing "{first}: content feed read by the app" ')}
+  {go(f'--nothing "{first}: content feed read by the app"')}
 - a real tool this project does not use (code copied from another app, dead code, a test, an old document):
   that is not "nothing to follow", set it aside with --drop "Tool: reason" (the human sees it on the dashboard).
 Several --not, --nothing and --drop in one command are fine.
@@ -1120,9 +1255,12 @@ Several --not, --nothing and --drop in one command are fine.
             print(f"""
 For each line, open the file named and decide:
 - the project really uses it: add its row to the table of {md} (Tool = the name above, Type, What it does here, Clues);
+- the app only reads it as content (a job board or a public page it scrapes, a feed it reads), never its API or SDK:
+  nothing to watch, and no row needed. Mario shows it to the human as "read as content":
+  {go(f'--nothing "{first}: job board the app reads"')}
 - it does not (dead code, an old document, a test, a name that only looks like it): set it aside, with the real reason:
-  {again.replace(' --connect ', f' --connect --drop "{first}: <reason>" ')}
-  (several --drop in one command are fine). The human sees what you set aside, and why.
+  {go(f'--drop "{first}: <reason>"')}
+  (several --drop and --nothing in one command are fine). The human sees what you set aside, and why.
 """)
         if (maybe or unknown or left) and not every:
             print(f"Then run again:\n  {again}")
@@ -1137,9 +1275,16 @@ For each line, open the file named and decide:
             print(f"- {count} {left_names[i]}")
         print("\nThese steps opened after several runs that changed nothing. Say it to your human as it is.\n")
     if not c.get("fait"):
-        print("Mario's check did not run on this call: " + str(c.get("comment") or "update mario-sync.py and inventaire.py.") + "\n")
+        print("Mario's check did not run on this call: " + str(c.get("comment") or (f"the mario command is out of date: get it again (curl -fsSL {URL}/install | sh)." if CMD
+                                                                        else "update mario-sync.py and inventaire.py.")) + "\n")
     elif not parts["left"]:
         print("## Mario's check: nothing missing\n\nEvery service the survey shows is a row of the list, or is set aside with its reason.\n")
+    content = c.get("contenus") or []
+    if content:
+        print(f"## Read as content, nothing to watch ({len(content)}), shown to the human\n")
+        for e in content:
+            print("- " + " or ".join(str(s.get("nom")) for s in e.get("services") or []) + f" (your line: {e.get('nom')})")
+        print()
     aside = c.get("ecartes") or []
     if aside:
         print(f"## Set aside on purpose ({len(aside)}), shown to the human\n")
@@ -1149,7 +1294,7 @@ For each line, open the file named and decide:
         print()
     if parts["local"]:
         print(f"## Clues of the survey with no row: {parts['local']}\n\nThe detail, with what to do for each kind:\n"
-              f'  python3 "{here.parent / "inventaire.py"}" --check "{md}" "{root}"\n')
+              f'  {scan} --check "{md}" "{root}"\n')
     alerts = d.get("alertes") or []
     out = Path(os.environ.get("TMPDIR") or "/tmp") / f"mario-answer-{inv.squash(root.name) or 'project'}.json"
     try:
@@ -1159,7 +1304,7 @@ For each line, open the file named and decide:
     print(f"## Alerts: {len(alerts)} on the tools of this project, {len(r['open'])} still open\n")
     if alerts and out:
         print(f'Mario\'s answer is in {out}. What each alert asks of this project:\n'
-              f'  python3 "{here.parent / "inventaire.py"}" --alerts "{md}" "{out}"')
+              "  " + cmd(f'alerts "{md}" "{out}"', f'{scan} --alerts "{md}" "{out}"'))
     if not (mine(root) or in_ci() or state_of(root).get("menu_answered")):
         base = URL
         hooks = here.parent / "mario-hooks.py"
@@ -1167,19 +1312,19 @@ For each line, open the file named and decide:
               "This run sent the list once. Keeping Mario up to date changes the project for good, so it is asked line by "
               "line, never folded into an earlier yes. " + ("After the alerts are handled, at" if alerts else "At") +
               " the end of your report:\n"
-              f'  curl -fsS {base}/mario-hooks.py -o "{hooks}" && python3 "{hooks}" look "{root}"\n'
+              "  " + cmd(f'hooks "{root}"', f'curl -fsS {base}/mario-hooks.py -o "{hooks}" && python3 "{hooks}" look "{root}"') + "\n"
               "Show its `menu` as a numbered list in your human's words, mark the `recommended` lines, and ask: which ones "
               "shall I set? Answer with their numbers, 'all' or 'none'. A plain yes sets only the recommended lines. "
               "A CI job or anything in front of a deploy script (`production`) is set only when the human names it.\n"
               f"Then set only what was chosen, as {base}/skill.md step 7 says, and say what was set and what was not. "
               "Then record the answer, with the `does` of each line they said no to, so it is never asked again:\n"
-              f'  python3 "{hooks}" answer "{root}" "<does>" ...\n'
+              "  " + cmd(f'hooks answer "{root}" "<does>" ...', f'python3 "{hooks}" answer "{root}" "<does>" ...') + "\n"
               "Nothing chosen: nothing more to do, this run already sent the list.")
 
 
 def state_of(root: Path) -> dict:
     try:
-        d = json.loads((root / "MarioTools" / STATE).read_text("utf-8"))
+        d = json.loads((home_of(root) / STATE).read_text("utf-8"))
         return d if isinstance(d, dict) else {}
     except (OSError, ValueError):
         return {}
@@ -1189,7 +1334,7 @@ def _write(md: Path, lines: list, before: str, lang: str, n: int):
     after = "\n".join(lines) + "\n"
     if after != before:
         write_atomic(md, after)
-        say(lang, "written", f=f"MarioTools/{LIST}", n=n)
+        say(lang, "written", f=SHOWN, n=n)
 
 
 def main():
@@ -1199,6 +1344,8 @@ def main():
     args = [a for a in sys.argv[1:]]
     force = "--force" in args
     pre_push = "--pre-push" in args
+    all_files = "--all-files" in args  # the human said to read the whole project: no file limit (slower), kept
+    args = [a for a in args if a != "--all-files"]
     if "-h" in args or "--help" in args:
         print(__doc__.strip())
         return
@@ -1220,7 +1367,7 @@ def main():
             # the slug is after the LAST colon: a Maven name ("group:artifact") holds one too
             name, _, slug = value.rpartition(":") if opt == "--link" else (value, "", "")
             if not name.strip() or (opt == "--link" and not SLUG.match(slug.strip())):
-                sys.stderr.write('Mario: --not wants "Tool", --link wants "Tool: slug" (a slug of Mario\'s catalogue, see --search).\n')
+                sys.stderr.write('Mario: --not wants "Tool", --link wants "Tool: slug" (a slug of Mario\'s catalogue, see ' + cmd("search", "--search") + ").\n")
                 return
             (links.append((name.strip(), slug.strip())) if opt == "--link" else nots.append(name.strip()))
         elif a in ("--drop", "--nothing", "--skip") or a.startswith(("--drop=", "--nothing=", "--skip=")):
@@ -1256,14 +1403,24 @@ def main():
                 head = ""
             force = force or head in ("main", "master")
     root = root_of(folders[0] if folders else None)
-    lock = root / "MarioTools" / LOCK
-    md = root / "MarioTools" / LIST
+    place(root)
+    state_f = home_of(root) / STATE
+    if all_files and (connect or state_f.parent.is_dir()) and root.is_dir() and not state_of(root).get("all_files"):
+        try:  # remembered: every later run of this folder reads everything too, hooks included
+            state_f.parent.mkdir(exist_ok=True)  # a first --connect writes the list in this folder anyway
+            write_atomic(state_f, json.dumps({**state_of(root), "all_files": True}) + "\n")
+        except OSError:
+            pass
+    if all_files or state_of(root).get("all_files"):
+        os.environ["MARIO_ALL_FILES"] = "1"
+    lock = home_of(root) / LOCK
+    md = list_of(root)
     if connect:
         if not root.is_dir():
             sys.stderr.write(f"Mario: not a folder: {root}\n")
             return
         if not (HERE / "inventaire.py").is_file():
-            sys.stderr.write(f"Mario: inventaire.py must sit next to this file ({HERE}): download both from {URL}.\n")
+            sys.stderr.write(f"Mario: inventaire.py must sit next to this file ({HERE}). Get it back: {words()['getinv']}\n")
             return
         try:
             if not md.is_file():  # first time: the list is written here, the survey fills it
@@ -1277,9 +1434,10 @@ def main():
                 name = re.sub(r"[\r\n]+", " ", name).strip()[:80]
                 if name and project_id_of(lines) in (None, "new") and set_project(lines, name):
                     write_atomic(md, "\n".join(lines) + "\n")
-            if drops:
-                before = md.read_text("utf-8", "replace")
-                write_atomic(md, "\n".join(drop(before.splitlines(), drops)) + "\n")
+            if drops:  # a row of that name is settled too (`set aside`), and leaves `## Nothing to follow`
+                lines = drop(md.read_text("utf-8", "replace").splitlines(), drops)
+                mark_rows(lines, [n for n, _ in drops], ASIDE_CELL, keep_followed=True)
+                write_atomic(md, "\n".join(undrop(lines, [n for n, _ in drops])) + "\n")
             if skips:  # a tool a file of the project proves is no "not a tool": kept, whatever the agent says
                 proved = proved_names(root)
                 kept = [n for n, _ in skips if squash_name(n) in proved]
@@ -1292,12 +1450,17 @@ def main():
                 write_atomic(md, "\n".join(drop(before.splitlines(), skips, NOT_TOOL, NOT_TOOL_NOTE)) + "\n")
             if confirm or nots or links or nothings:
                 lines = md.read_text("utf-8", "replace").splitlines()
-                lost = decide(lines, confirm, nots, links) + nothing_rows(lines, nothings)
+                lost = decide(lines, confirm, nots, links)
                 if lost:
                     sys.stderr.write("Mario: no row of the list has this Tool name: " + ", ".join(lost)
                                      + ". No --confirm, --not, --link or --nothing was written.\n")
                     return
+                norow = nothing_rows(lines, nothings)
+                if norow:
+                    sys.stderr.write("Mario: no row has this name, written under `## Nothing to follow` only (it answers "
+                                     "Mario's check, as a content source): " + ", ".join(norow) + ".\n")
                 lines = undrop(lines, [t for t, _ in links] + nots)  # judged again: out of `## Nothing to follow`
+                lines = undrop(lines, [t for t, _ in links] + nots + [n for n, _ in nothings], ASIDE)  # and of `## Set aside`
                 write_atomic(md, "\n".join(lines) + "\n")
         except OSError as e:
             sys.stderr.write(f"Mario: cannot write {md}: {e}\n")
@@ -1307,7 +1470,7 @@ def main():
         if mine(root) or in_ci():  # the human's project lost its list: not a mere copy of the script
             try:
                 known = read_state(root).get("lang")
-                trouble(root, known if known in TEXT else lang_of(), f"MarioTools/{LIST} is missing", "fix_nolist")
+                trouble(root, known if known in TEXT else lang_of(), f"{SHOWN} is missing", "fix_nolist")
             except Exception:  # noqa: BLE001  saying it must never break the push
                 pass
         return

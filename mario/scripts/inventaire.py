@@ -1,24 +1,33 @@
 #!/usr/bin/env python3
 """Mario's project survey: lists the clues of every outside tool a project depends on.
 
-    python3 inventaire.py [project folder] > mario-clues.md
-    python3 inventaire.py --rows MarioTools/MarioDependence.md [project folder ...]
-    python3 inventaire.py --check MarioTools/MarioDependence.md [project folder ...]
-    python3 inventaire.py --versions MarioTools/MarioDependence.md [project folder]
-    python3 inventaire.py --body MarioTools/MarioDependence.md > mario-outils.json
-    python3 inventaire.py --fill MarioTools/MarioDependence.md mario-reponse.json
-    python3 inventaire.py --alerts MarioTools/MarioDependence.md mario-reponse.json
-    python3 inventaire.py --verdict MarioTools/MarioDependence.md <sheet id> <status> "<reason>" [q1 g1 ...] [--also="Other project"]
+This file is a part of the `mario` command (https://marioradar.com/install): `mario scan` and `mario alerts` run it.
+It still answers under its own name, `python3 inventaire.py` with the same options, as before 07/12/2026.
+
+    mario scan [project folder] > mario-clues.md
+    mario scan --rows mario/tools.md [project folder ...]
+    mario scan --check mario/tools.md [project folder ...]
+    mario scan --versions mario/tools.md [project folder]
+    mario scan --body mario/tools.md > mario-outils.json
+    mario scan --fill mario/tools.md mario-reponse.json
+    mario alerts mario/tools.md mario-reponse.json              (by its own name: --alerts)
+    mario alerts --verdict mario/tools.md <sheet id> <status> "<reason>" [q1 g1 ...] [--also="Other project"]
+
+The list is mario/tools.md (MarioTools/MarioDependence.md in a project connected before 07/12/2026: same file, same
+options).
 
 --rows adds to the list one row for each package of the survey that has none yet (name, type, manifest, version).
 --check reads the list you wrote and prints every clue of the survey that no row accounts for.
 --versions writes the installed version (from the lock files) in the Version cell of each package row, after an update.
 --body prints the JSON body to send to Mario, from the Tool column (or the In Mario column once it holds a slug).
 --fill writes Mario's answer in the In Mario column. With --rows and --versions, the only things this script ever writes, and only
-in MarioDependence.md.
+in the list.
 --alerts prints, for each alert sheet of Mario's answer, the rows of the list it concerns, their versions against the
 fixed ones, the steps to tick and what is still missing: run it again after each change until "0 alert left".
 --verdict prints the JSON body that tells Mario what you found and did on one sheet (sent by curl --data @-).
+--all-files, with any of them: reads every file. Without it the survey stops after 60,000 files of code,
+configuration and documents (data folders such as data/, corpus/ or assets/ are read last) and says which folders
+it did not read. Use it when your human said to read the rest: it is slower on a big project.
 
 READ ONLY on the project. It installs nothing, runs nothing of the project, sends nothing over the network.
 It prints NAMES only (packages, versions, variable names, domains, files), never the value of a variable,
@@ -38,6 +47,8 @@ SKIP_DIRS = {"node_modules", ".git", "dist", "build", ".next", ".nuxt", ".svelte
              "target", ".dart_tool", ".pub-cache", "bin", "obj", ".terraform", ".idea", ".vscode", "xcuserdata",
              ".build", "Carthage", "MarioTools", "worktrees", ".yarn", ".pnpm-store", "out", "tmp", ".output"}
 MAX_FILE = 1_500_000
+CMD = os.environ.get("MARIO_CMD", "").strip()  # set by the `mario` command: the commands printed are then its own
+ME = '%s scan' % CMD if CMD else 'python3 "${TMPDIR:-/tmp}/mario-inventaire.py"'
 MAX_FILES = 60_000
 CODE_EXT = {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".vue", ".svelte", ".astro", ".py", ".rb", ".go", ".rs",
             ".php", ".java", ".kt", ".kts", ".swift", ".m", ".mm", ".dart", ".cs", ".ex", ".exs", ".sh", ".sql",
@@ -233,15 +244,79 @@ VENDOR_RX = re.compile(r"(?<![\w-])(" + VENDORS + r")(?![\w-])")
 COMMENT_LINE = re.compile(r"^\s*(?:#|//|\*|/\*|--|<!--)")
 
 
+# The files the survey can learn from: code, configuration, documents, lock files, files with no extension (Podfile,
+# Dockerfile, .env). Only these count toward MAX_FILES: 10,000 photos, sounds or PDF files cost nothing.
+COUNTED_EXT = CODE_EXT | DOC_EXT | {"", ".lock", ".sum", ".mod", ".env", ".properties", ".resolved", ".txt"}
+# Folders that most often hold data, not code: read after everything else, so a big corpus or a pile of
+# fixtures never takes the budget the code needs (Hayat, 06/12/2026: 74,058 texts in corpus/ hid src/ and functions/).
+DATA_DIRS = re.compile(r"(?i)^(data|datasets?|corpus|corpora|content|fixtures|__fixtures__|samples?|examples?|dumps?|"
+                       r"exports?|raw|archives?|backups?|media|assets|static|public|docs?|screenshots|marketing|vocab|"
+                       r"\.stversions|\.history)$")
+COUNTED = {}  # str(root) -> files read that count toward MAX_FILES
+CUT = {}  # str(root) -> {"unread": files not read, "folders": [(folder, files not read), ...]}: said in the report
+
+
+def counted(f: str) -> bool:
+    return os.path.splitext(f)[1].lower() in COUNTED_EXT
+
+
+def limit() -> int:
+    """MAX_FILES, or no limit at all when the human said to read everything (`mario connect --all-files`)."""
+    return 0 if os.environ.get("MARIO_ALL_FILES") == "1" else MAX_FILES
+
+
+MARIO_PARTS = {"inventaire.py", "mario-sync.py", "mario-hooks.py"}
+
+
+def _own(d: str, f: str) -> bool:
+    """Is this one of Mario's own files (its list, its command, its three parts, its state) in the folder mario/ of a
+    project? Those are never a clue. Everything else in a folder named mario is the project's own code, and is read:
+    a game can have its mario/ folder, an Xcode target can be called Mario (same folder on a Mac)."""
+    up, name = os.path.split(d)
+    if name.lower() == "mario" and os.path.isfile(os.path.join(d, "tools.md")):
+        return f in ("tools.md", "mario") or f.startswith(".mario-sync")
+    return (name == "lib" and f in MARIO_PARTS and os.path.basename(up).lower() == "mario"
+            and os.path.isfile(os.path.join(up, "tools.md")))
+
+
+def _tree(top: str, deferred):
+    """os.walk, in name order, minus SKIP_DIRS and Mario's own files. With a list, the data folders go into it instead
+    of being walked."""
+    for d, dirs, files in os.walk(top):
+        keep = sorted(x for x in dirs if x not in SKIP_DIRS and not x.endswith((".xcassets", ".lproj", ".framework", ".xcframework")))
+        if deferred is not None:
+            deferred += [os.path.join(d, x) for x in keep if DATA_DIRS.match(x)]
+            keep = [x for x in keep if not DATA_DIRS.match(x)]
+        dirs[:] = keep
+        yield d, sorted(f for f in files if not _own(d, f))
+
+
 def walk(root: Path):
-    n = 0
-    for d, dirs, files in os.walk(root):
-        dirs[:] = sorted(x for x in dirs if x not in SKIP_DIRS and not x.endswith((".xcassets", ".lproj", ".framework", ".xcframework")))
-        for f in sorted(files):
-            n += 1
-            if n > MAX_FILES:
-                return
-            yield Path(d) / f
+    """Every file of the project, the code first and the data folders last, until MAX_FILES files that count.
+    When the limit is reached, nothing more is read, but the rest is counted (names only) and kept in CUT, so the
+    report can say which folders were not read and how to read them: never a silent cut."""
+    cap, n, deferred = limit(), 0, []
+    CUT.pop(str(root), None)
+    trees = [_tree(str(root), deferred)]
+    left = {}
+    while trees:
+        for d, files in trees.pop(0):
+            for f in files:
+                if cap and n >= cap:
+                    if counted(f):
+                        top = os.path.relpath(d, root).split(os.sep)[0]
+                        left[top] = left.get(top, 0) + 1
+                    continue
+                n += counted(f)
+                yield Path(d) / f
+        if not trees and deferred:  # the data folders, the deepest first: src/data/ is nearer the code than corpus/
+            trees = [_tree(x, None) for x in sorted(deferred, key=lambda x: (-x.count(os.sep), x))]
+            deferred = []
+    COUNTED[str(root)] = n
+    if left:
+        CUT[str(root)] = {"unread": sum(left.values()),
+                          "folders": sorted(((k if k != "." else "(the project's root)", v) for k, v in left.items()),
+                                            key=lambda x: -x[1])}
 
 
 URL_LOGIN = re.compile(r"//[^/@\s`|'\"]+@")  # https://TOKEN@github.com/org/repo.git, git+https://user:pass@host/...
@@ -492,6 +567,22 @@ def survey(root: Path) -> dict:
                 pkgs[r].append(("maven", m.group(1), m.group(2) or "", "prod"))
             for m in re.finditer(r"""id\s*\(?\s*['"]([\w.-]+)['"]""", text):
                 gradle_plugins.add(m.group(1))
+            if name == "libs.versions.toml":  # the version catalog: `x = { module = "g:a", version.ref = "v" }`,
+                # `{ group = "g", name = "a", version = "1" }` or `"g:a:1"`, a version.ref read under [versions]
+                ver = dict(re.findall(r'(?m)^\s*([\w.-]+)\s*=\s*"([^"]+)"', (text.split("[versions]", 1)[1].split("\n[", 1)[0] if "[versions]" in text else "")))
+                lib = text.split("[libraries]", 1)[1].split("\n[", 1)[0] if "[libraries]" in text else ""
+                plug = text.split("[plugins]", 1)[1].split("\n[", 1)[0] if "[plugins]" in text else ""
+                gradle_plugins.update(re.findall(r'(?m)^\s*[\w.-]+\s*=\s*\{\s*id\s*=\s*"([\w.-]+)"', plug))
+                for line in lib.splitlines():
+                    if line.lstrip().startswith("#"):  # a library commented out is no longer in the project
+                        continue
+                    g = re.search(r'module\s*=\s*"([\w.-]+:[\w.-]+)"', line) or re.search(r'=\s*"([\w.-]+:[\w.-]+)(?::([\w.+-]+))?"', line)
+                    ga = re.search(r'group\s*=\s*"([\w.-]+)".*?\bname\s*=\s*"([\w.-]+)"', line)
+                    if not (g or ga):
+                        continue
+                    ref, own = re.search(r'version\.ref\s*=\s*"([\w.-]+)"', line), re.search(r'\bversion\s*=\s*"([^"]+)"', line)
+                    v = ver.get(ref.group(1), "") if ref else own.group(1) if own else (g.groups()[1:] or [""])[0] if g else ""
+                    pkgs[r].append(("maven", g.group(1) if g else f"{ga.group(1)}:{ga.group(2)}", v or "", "prod"))
         elif ext == ".csproj":
             for m in re.finditer(r'<PackageReference\s+Include="([^"]+)"(?:\s+Version="([^"]+)")?', text):
                 pkgs[r].append(("nuget", m.group(1), m.group(2) or "", "prod"))
@@ -734,11 +825,19 @@ def survey(root: Path) -> dict:
     to_read = sorted(set(to_read), key=lambda x: (x.count("/"), x))[:25]
     busy = [(len(v), k) for k, v in per_file_domains.items() if len(v) >= 6]
     lists = [f"{k} ({n} outside domains)" for n, k in sorted(busy, reverse=True)[:10]]
-    return dict(root=root, files=files, files_rel=[rel(f, root) for f in files], repos=repos, pkgs=pkgs, env_files=env_files, env_code=env_code, env_ci=env_ci,
+    return dict(root=root, files=files, cut=CUT.get(str(root)), counted=COUNTED.get(str(root), 0), files_rel=[rel(f, root) for f in files], repos=repos, pkgs=pkgs, env_files=env_files, env_code=env_code, env_ci=env_ci,
                 domains=domains, platform=platform, actions=actions, images=images, expo_plugins=expo_plugins,
                 gradle_plugins=gradle_plugins, apple=apple, schemes=schemes, android=android, imports=imports,
                 docs_mentions=docs_mentions, hints=hints, clis=clis, secret_files=secret_files, remote=remote,
                 undeclared=undeclared, models=models, called=called, system=system, vendors=vendors, to_read=to_read, lists=lists)
+
+
+def cut_note(cut: dict) -> str:
+    """The words for a survey that stopped at MAX_FILES: what was not read, and how to read it."""
+    where = ", ".join(f"{k}/ ({v})" for k, v in cut["folders"][:8]) + (", ..." if len(cut["folders"]) > 8 else "")
+    return (f"NOT EVERYTHING WAS READ: the survey stops at {MAX_FILES:,} files of code, configuration and documents, and "
+            f"{cut['unread']:,} were left, in {where}. The tools these files use are missing from this survey. "
+            "Tell your human, then read the rest when they say so: run the same command with --all-files (slower).")
 
 
 def out(line=""):
@@ -750,7 +849,10 @@ def report(s: dict):
     root, files, pkgs = s["root"], s["files"], s["pkgs"]
     out(f"# Mario survey of `{root.name}`\n")
     out("Names only: no value of any variable, key or password is in this file. Read-only survey.\n")
-    out(f"Files read: {min(len(files), MAX_FILES)}" + (" (limit reached: some files were not read)" if len(files) >= MAX_FILES else ""))
+    out(f"Files read: {len(files)}, of which {s.get('counted', 0)} of code, configuration or documents "
+        f"(the survey reads {MAX_FILES:,} of those at most, unless --all-files)" if limit() else f"Files read: {len(files)}")
+    if s.get("cut"):
+        out(cut_note(s["cut"]))
     out(f"Git repositories: {', '.join(s['repos']) or 'none'}\n")
 
     out("## 1. Packages (direct dependencies, with the locked version when a lock file has it)\n")
@@ -1745,9 +1847,9 @@ def problems_of(f: dict) -> list:
     return p
 
 
-SEND = """  python3 "${TMPDIR:-/tmp}/mario-inventaire.py" --verdict "$LIST" <sheet id> <status> "<reason>" q1 q2 \\
+SEND = ("  " + ("%s alerts" % CMD if CMD else ME) + """ --verdict "$LIST" <sheet id> <status> "<reason>" q1 q2 \\
     | curl -sS https://marioradar.com/api/v1/alertes/<sheet id>/statut -H "Authorization: Bearer $MARIO_API_KEY" \\
-      -H "Content-Type: application/json" --data @-"""
+      -H "Content-Type: application/json" --data @-""")
 
 
 LOCK_FILES = {"package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "uv.lock", "poetry.lock",
@@ -1779,7 +1881,7 @@ def alerts(md: Path, answer: Path):
     lines, rows = table_of(md)
     d = answer_of(answer)
     project = project_of(lines, md)
-    root = md.resolve().parent.parent  # <project>/MarioTools/MarioDependence.md
+    root = md.resolve().parent.parent  # <project>/mario/tools.md (or MarioTools/MarioDependence.md, before 07/12/2026)
     by_slug = defaultdict(list)
     for _, c, header in rows:
         slug = c[header.index("in mario")].strip("` ").lower()
@@ -1924,19 +2026,20 @@ def verdict(md: Path, sheet: str, status: str, reason: str, steps: list):
     print(json.dumps(body, ensure_ascii=False))
 
 
-NEXT = """
-After the survey and your list, the key and Mario (step 5 of https://marioradar.com/skill.md). This script never
-takes the key and never calls Mario: curl does, with the key in MARIO_API_KEY.
+NEXT = ("""
+After the survey: `mario connect /path/to/the/project` writes the list, sends it and checks it, one step at a time
+(https://marioradar.com/skill.md). By hand instead (step 5 of that page): this script never takes the key and never
+calls Mario, curl does, with the key in MARIO_API_KEY.
 
   export MARIO_API_KEY=...   # the key the human gave; never write it in a file
-  LIST=/path/to/the/project/MarioTools/MarioDependence.md
+  LIST=/path/to/the/project/mario/tools.md
   curl -sS https://marioradar.com/api/v1/projets -H "Authorization: Bearer $MARIO_API_KEY" \\
     -H "Content-Type: application/json" --data '{"nom": "<project name>"}'
-  python3 "${TMPDIR:-/tmp}/mario-inventaire.py" --body "$LIST" > "${TMPDIR:-/tmp}/mario-outils.json"
+  @ME@ --body "$LIST" > "${TMPDIR:-/tmp}/mario-outils.json"
   curl -sS https://marioradar.com/api/v1/alertes -H "Authorization: Bearer $MARIO_API_KEY" \\
     -H "Content-Type: application/json" --data @"${TMPDIR:-/tmp}/mario-outils.json" > "${TMPDIR:-/tmp}/mario-reponse.json"
-  python3 "${TMPDIR:-/tmp}/mario-inventaire.py" --fill "$LIST" "${TMPDIR:-/tmp}/mario-reponse.json"
-"""
+  @ME@ --fill "$LIST" "${TMPDIR:-/tmp}/mario-reponse.json"
+""".replace("@ME@", ME))
 
 
 # The products of a platform the code uses, each a row of its own when the project really uses it:
@@ -2044,6 +2147,9 @@ def main():
         if hasattr(flow, "reconfigure"):
             flow.reconfigure(encoding="utf-8", errors="replace")
     args = sys.argv[1:]
+    if "--all-files" in args:  # the human said to read everything: no MAX_FILES (slower on a big project)
+        os.environ["MARIO_ALL_FILES"] = "1"
+        args = [a for a in args if a != "--all-files"]
     known = ("--body", "--fill", "--rows", "--check", "--alerts", "--verdict", "--versions")
     if args and args[0].startswith("-") and args[0] not in known:
         print(__doc__.strip() + "\n" + NEXT)
@@ -2064,18 +2170,20 @@ def main():
     elif args[:1] == ["--verdict"] and len(args) >= 5:
         verdict(Path(args[1]), args[2], args[3], args[4], args[5:])
     elif args[:1] == ["--alerts"]:
-        sys.exit("Usage: inventaire.py --alerts LIST.md ANSWER.json")
+        sys.exit("Usage: " + ("%s alerts LIST ANSWER.json" % CMD if CMD else "inventaire.py --alerts LIST.md ANSWER.json"))
     elif args[:1] == ["--verdict"]:
-        sys.exit('Usage: inventaire.py --verdict LIST.md <sheet id> <non_concerne|en_cours|regle|ignore> "<reason>" [q1 g1 ...]')
+        sys.exit("Usage: " + ("%s alerts" % CMD if CMD else "inventaire.py")
+                 + ' --verdict LIST.md <sheet id> <non_concerne|en_cours|regle|ignore> "<reason>" [q1 g1 ...]')
     elif args[:1] in (["--body"], ["--fill"]):
-        sys.exit("Usage: inventaire.py --body LIST.md [project name]   |   inventaire.py --fill LIST.md ANSWER.json")
+        me = "%s scan" % CMD if CMD else "inventaire.py"
+        sys.exit("Usage: %s --body LIST.md [project name]   |   %s --fill LIST.md ANSWER.json" % (me, me))
     elif args[:1] == ["--rows"]:
         if len(args) < 2:
-            sys.exit("Usage: inventaire.py --rows MarioTools/MarioDependence.md [project folder ...]")
+            sys.exit("Usage: %s --rows mario/tools.md [project folder ...]" % ("%s scan" % CMD if CMD else "inventaire.py"))
         add_rows(Path(args[1]), [survey(Path(x).resolve()) for x in (args[2:] or ["."])])
     elif args[:1] == ["--check"]:
         if len(args) < 2:
-            sys.exit("Usage: inventaire.py --check MarioTools/MarioDependence.md [project folder ...]")
+            sys.exit("Usage: %s --check mario/tools.md [project folder ...]" % ("%s scan" % CMD if CMD else "inventaire.py"))
         check(Path(args[1]), [survey(Path(x).resolve()) for x in (args[2:] or ["."])])
     else:
         report(survey(Path(args[0] if args else ".").resolve()))

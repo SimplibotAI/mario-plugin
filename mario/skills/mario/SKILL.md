@@ -13,7 +13,7 @@ one is online. **Read it whole first, then follow it exactly**, including its st
 curl -fsSL https://marioradar.com/skill.md
 ```
 
-It covers the first connection, the update of a project already connected (`MarioTools/MarioDependence.md` exists),
+It covers the first connection, the update of a project already connected (`mario/tools.md` exists, or `MarioTools/MarioDependence.md` before 07/12/2026),
 and the alerts. When you cannot reach it, say so in one line and stop: never improvise the procedure.
 
 This plugin already does three things by itself, so skip what the procedure says about them:
@@ -21,5 +21,5 @@ This plugin already does three things by itself, so skip what the procedure says
 - at the start of each session, it tells you the alerts still open (one call to Mario at most every 4 hours);
 - while you work, it names the new tools that are not in the list yet (when a dependency file changes or a package
   is installed); after an install, an update or a lock file changed, it writes the installed versions in the
-  Version column of the list by itself (the next push sends them to Mario); and before a deploy you start, it runs `MarioTools/mario-sync.py`.
+  Version column of the list by itself (the next push sends them to Mario); and before a deploy you start, it runs Mario's sync (`mario sync`).
 The git hook, the CI job and the deploy scripts of step 7c are still offered (each one only if the human chooses it): they run when you are not there.
