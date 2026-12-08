@@ -265,7 +265,7 @@ def limit() -> int:
     return 0 if os.environ.get("MARIO_ALL_FILES") == "1" else MAX_FILES
 
 
-MARIO_PARTS = {"inventaire.py", "mario-sync.py", "mario-hooks.py", "mario-pr.py"}
+MARIO_PARTS = {"inventaire.py", "mario-sync.py", "mario-hooks.py", "mario-pr.py", "mario-exposed.py"}
 
 
 def _own(d: str, f: str) -> bool:
@@ -1361,9 +1361,11 @@ def action_versions(actions) -> dict:
     return out
 
 
-def versions_of(root: Path, surveys: list) -> dict:
+def versions_of(root: Path, surveys: list, crowded: list | None = None) -> dict:
     """What Mario keeps of the installed versions: {"npm:next": ["15.5.19"]}, from the lock files (sub-packages included)
-    and the exact versions the manifests pin. At most 5000 packages, 5 versions each, never anything but numbers."""
+    and the exact versions the manifests pin. At most 5000 packages, 5 versions each, never anything but numbers.
+    crowded: a list that receives the packages left out (more than 5 versions, or beyond the 5000), names only: Mario's
+    dated history must not read "left out" as "removed from the project"."""
     out = defaultdict(set)
     for k, v in lock_versions(root).items():
         out[k] |= v
@@ -1379,6 +1381,8 @@ def versions_of(root: Path, surveys: list) -> dict:
                     out[f"{ECO_NAMES.get(eco, eco)}:{name}"].add(v)
     # more than 5 versions: none is sent (a cut could drop the affected one), the alert then goes as before
     keep = sorted((k, sorted(v)) for k, v in out.items() if len(k) <= 200 and 0 < len(v) <= 5)
+    if crowded is not None:
+        crowded += sorted(k for k, v in out.items() if len(k) <= 200 and len(v) > 5)[:5000] + [k for k, _ in keep[5000:10000]]
     return {k: [x[:40] for x in v] for k, v in keep[:5000]}
 
 
@@ -1786,7 +1790,7 @@ def report_fill(d: dict, linked: list, several: list, maybe: list, missing: list
 
 
 # ---------- step 6: the alert sheets ----------
-VERDICTS = ("non_concerne", "en_cours", "regle", "ignore")
+VERDICTS = ("non_concerne", "en_cours", "en_attente", "regle", "ignore")
 STEP_KEY = re.compile(r"[qg][1-9][0-9]?")
 HUMAN_ONLY = re.compile(r"(?i)\b(re)?(build|deploy|ship|publish|release|commit|push)\b")  # steps of que_faire left to the human
 
@@ -1918,6 +1922,8 @@ def problems_of(f: dict) -> list:
         p.append("`en_cours` but every step is ticked: the status is `regle`")
     if status == "en_cours" and reason and len(reason) < 30:
         p.append("`en_cours`: the reason must say what was done, what is left and who does it")
+    if status == "en_attente" and reason and len(reason) < 30:
+        p.append("`en_attente`: the reason must say what you wait for (a fixed version not out yet, a vendor) and when to look again")
     return p
 
 
@@ -1972,7 +1978,9 @@ def alerts(md: Path, answer: Path):
         if not (isinstance(f, dict) and f.get("id")):
             continue
         look = [str(x) for x in f.get("a_chercher_dans_les_verrous") or [] if str(x).strip()]
-        if look and not in_locks(root, look):
+        # a compromise sheet is never set aside on today's lock files: the bad version may have come and gone, and
+        # `mario exposed` reads the history (mario-exposed.py)
+        if look and not f.get("exposition") and not in_locks(root, look):
             not_here.append((f, look))  # a package in no lock file of the project: not affected, no agent reads it
             continue
         sheets.append(f)
@@ -2023,6 +2031,10 @@ def alerts(md: Path, answer: Path):
         out(f"- Sheet: `{f['id']}` · {svc.get('nom')} (`{svc.get('slug')}`) · {f.get('type')} · severity {f.get('gravite')} · "
             f"{(f.get('date') or '')[:10]}" + ((" · BREACH: keys or data leaked at the vendor" if f.get("type") in ("piratage", "campagne")
                else " · EXPLOITED: attackers already use this flaw") if f.get("statut") == "exploitee" else ""))
+        if f.get("exposition"):
+            out(f"- Was this project hit: run `{CMD + ' exposed' if CMD else 'mario exposed'} {f['id']}` first. It reads the lock "
+                "file history, the installed packages, the caches and the trace files (never a secret), gives a verdict "
+                "with its proof and names the keys to rotate.")
         out(f"- What happened: {f.get('resume') or ''}")
         out(f"- Who is affected: {qc.get('resume') or ''}")
         vt, vc = qc.get("versions_touchees") or [], qc.get("versions_corrigees") or []
@@ -2092,6 +2104,9 @@ def alerts(md: Path, answer: Path):
     out("- `non_concerne`: this project is not affected. Reason = the proof: the version in the lock file against the fixed "
         "one, or the feature the project does not use (with the file you read).")
     out("- `en_cours`: affected; you did your part, steps are left. Reason = what you changed, what is left and who does it.")
+    out("- `en_attente`: you checked it, and nothing can be done in the project for now: the fix is not out yet, or it "
+        "depends on a vendor or on a later release. Reason = what you wait for and when to look again. The sheet stays open "
+        "(you check it again at the next run) but the human sees it in amber, not in red.")
     out("- `regle`: affected, and every step is done (all ticked). Reason = what was changed.")
     out("- `ignore`: only when the human decides not to fix it. Reason = their words.\n")
     out("Send one verdict per sheet, with the keys of the steps done (tick a human step only when the human said it is done):\n")
@@ -2276,7 +2291,7 @@ def main():
         sys.exit("Usage: " + ("%s alerts LIST ANSWER.json" % CMD if CMD else "inventaire.py --alerts LIST.md ANSWER.json"))
     elif args[:1] == ["--verdict"]:
         sys.exit("Usage: " + ("%s alerts" % CMD if CMD else "inventaire.py")
-                 + ' --verdict LIST.md <sheet id> <non_concerne|en_cours|regle|ignore> "<reason>" [q1 g1 ...]')
+                 + ' --verdict LIST.md <sheet id> <non_concerne|en_cours|en_attente|regle|ignore> "<reason>" [q1 g1 ...]')
     elif args[:1] in (["--body"], ["--fill"]):
         me = "%s scan" % CMD if CMD else "inventaire.py"
         sys.exit("Usage: %s --body LIST.md [project name]   |   %s --fill LIST.md ANSWER.json" % (me, me))

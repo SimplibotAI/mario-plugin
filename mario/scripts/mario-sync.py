@@ -156,6 +156,8 @@ TEXT = {
            "flaws": "{n} known flaw(s) in the exact versions this project uses ({worst}), in {p} package(s): {names}. "
                      "Ask your AI: \"handle my Mario alerts\".",
            "new": "just added",
+           "hit": "was this project hit",
+           "hitcmd": "proof and keys to rotate: mario exposed {id}",
            "written": "{f} updated ({n} row(s)): keep it in your next commit.",
            "copied": "this project came with a Mario list, not linked to your account on this computer: nothing sent. "
                      "If it is yours: {trust} (an AI asks its human first).",
@@ -186,6 +188,8 @@ TEXT = {
            "flaws": "{n} faille(s) connue(s) dans les versions exactes de ce projet ({worst}), dans {p} paquet(s) : {names}. "
                      "Demande à ton IA : « traite mes alertes Mario ».",
            "new": "ajouté à l'instant",
+           "hit": "ce projet a-t-il été touché",
+           "hitcmd": "preuve et clés à changer : mario exposed {id}",
            "written": "{f} mis à jour ({n} ligne(s)) : garde-le dans ton prochain commit.",
            "copied": "ce projet contient une liste Mario, pas reliée à ton compte sur cet ordinateur : rien d'envoyé. "
                      "S'il est à toi : {trust} (une IA demande d'abord à son humain).",
@@ -803,6 +807,42 @@ def send(body: dict, k: str) -> dict:
         return json.loads(r.read().decode("utf-8", "replace"))
 
 
+def exposed_of(root: Path, d: dict, open_: list, lang: str) -> dict:
+    """« Was I hit? » for the open compromise sheets (a trapped package, a hacked vendor), by the part next to this
+    file (mario-exposed.py): {sheet id: {"verdict", "line"}}. Only a trapped package is checked here (a quick read of
+    the lock files' history and the caches, no network); for a hacked vendor nothing on the machine tells, the line
+    only names the command. The sheets are kept next to the key so that `mario exposed <id>` finds them. Never breaks
+    the sync: a part that is missing or fails says nothing."""
+    sheets = [f for f in (d.get("alertes") or []) + (d.get("alertes_compte") or []) if isinstance(f, dict) and f.get("exposition")]
+    out = {}
+    try:
+        kept = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "mario" / "exposed-answer.json"
+        if sheets:  # one file for the machine: merged by sheet id, so another project's sync does not erase these
+            try:
+                old = json.loads(kept.read_text("utf-8", "replace")).get("alertes") or []
+            except (OSError, ValueError, AttributeError):
+                old = []
+            ids = {f.get("id") for f in sheets}
+            both = sheets + [f for f in old if isinstance(f, dict) and f.get("id") not in ids]
+            kept.parent.mkdir(parents=True, exist_ok=True)
+            write_atomic(kept, json.dumps({"alertes": both[:200]}, ensure_ascii=False) + "\n")
+        part = HERE / "mario-exposed.py"
+        todo = [f for f in open_ if f.get("exposition") and f.get("categorie") == "paquet-piege"][:3]
+        if not todo or not part.is_file():
+            return out
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("mario_exposed", part)
+        exposed = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(exposed)
+        import inventaire as inv
+        for f in todo:
+            r = exposed.run(root, f, inv)
+            out[f.get("id")] = {"verdict": r["verdict"], "line": exposed.line(r, lang)}
+    except Exception:  # noqa: BLE001 - a hint at session start: the sync itself must never fail for it
+        pass
+    return out
+
+
 PROJECT_ID = re.compile(r"(?m)^Project id:[ \t]*(\S*)[ \t]*$")
 ID = re.compile(r"^p-[0-9a-f]{12}$")
 
@@ -893,7 +933,8 @@ def sync(root: Path, force: bool, connect: bool = False, same: bool = False):
     # Mario's limits: 2000 names, 120 characters each (a longer one would refuse the whole call)
     nothing = sorted(({" ".join(name_of(c, h).split())[:120] for _, c, h in rows if cell_of(c, h).lower() == NOTHING_CELL}
                       | {" ".join(x["nom"].split())[:120] for x in set_aside("\n".join(lines), NOTHING)}) - {""})[:2000]
-    versions = row_versions(rows, inv.versions_of(root, surveys), inv.EXACT)  # the versions installed: a new version is a new call (06/12/2026)
+    crowded: list = []  # packages the project has in more than 5 versions: sent by name only, so Mario does not count them as gone
+    versions = row_versions(rows, inv.versions_of(root, surveys, crowded), inv.EXACT)  # the versions installed: a new version is a new call (06/12/2026)
     inherited = (inherited or 0) + len(inv.refresh_versions(lines, rows, versions))  # and the Version cells follow an update by themselves
     names = inv.names_of(rows)  # the exact names Mario keeps per project, to sort its alerts
     more = hashlib.sha256(json.dumps([clues, aside, ask, none, nothing, names, versions], sort_keys=True).encode()).hexdigest()[:16]
@@ -913,7 +954,7 @@ def sync(root: Path, force: bool, connect: bool = False, same: bool = False):
     ident = project_id_of(lines)
     body = {"projet": project, "outils": tools, "a_valider": ask, "sans_fiche": none,
             "depuis": (date.today() - timedelta(days=DAYS)).isoformat(), "indices": clues, "ecartes": aside,
-            "rien_a_suivre": nothing, "lignes": names, "versions": versions, "declencheurs": triggers(state)}
+            "rien_a_suivre": nothing, "lignes": names, "versions": versions, "paquets_sans_version": crowded, "declencheurs": triggers(state)}
     if ident and ident != "new":
         body["projet_id"] = ident  # the project, whatever its name says now
     else:  # a first send: by name, and Mario never merges it into another app of the same name in silence
@@ -1001,24 +1042,33 @@ def sync(root: Path, force: bool, connect: bool = False, same: bool = False):
         say(lang, "unknown", n=len(lost), names=", ".join(lost[:5]) + (" ..." if len(lost) > 5 else ""))
     fresh_slugs = {s.get("slug") for t, s in linked if inv.squash(t) in new_names}
     open_ = [f for f in d.get("alertes") or [] if isinstance(f, dict)
-             and (not f.get("suivi") or (f.get("suivi") or {}).get("statut") == "en_cours")
-             # a package the list does not name: an alert only when a lock file of the project has it (tri_projets.py)
-             and (not f.get("a_chercher_dans_les_verrous") or inv.in_locks(root, [str(x) for x in f["a_chercher_dans_les_verrous"]]))]
+             and (not f.get("suivi") or (f.get("suivi") or {}).get("statut") in ("en_cours", "en_attente"))
+             # a package the list does not name: an alert only when a lock file of the project has it (tri_projets.py).
+             # Not for a compromise: the trapped version may have come and gone, mario-exposed.py reads the history
+             and (not f.get("a_chercher_dans_les_verrous") or f.get("exposition")
+                  or inv.in_locks(root, [str(x) for x in f["a_chercher_dans_les_verrous"]]))]
+    hit = exposed_of(root, d, open_, lang)
+    # a trapped package this project never had and that no row names: nothing to say, the agent's next check ticks it
+    open_ = [f for f in open_ if not (f.get("a_chercher_dans_les_verrous") and (hit.get(f.get("id")) or {}).get("verdict") == "not_affected")]
     if open_:
         say(lang, "open", n=len(open_))
+        open_.sort(key=lambda f: f.get("id") not in hit)  # « was I hit? » first: it is the one that cannot wait
         for f in open_[:3]:
             s = f.get("service") or {}
             tag = f" ({TEXT[lang]['new']})" if s.get("slug") in fresh_slugs else ""
-            print(f"  - {s.get('nom') or s.get('slug')}{tag}: {str(f.get('titre') or '')[:110]}", file=sys.stderr)
+            was = hit.get(f.get("id")) or {}
+            print(f"  - {s.get('nom') or s.get('slug')}{tag}: {str(f.get('titre') or '')[:110]}"
+                  + (f" | {TEXT[lang]['hit']}: {was['line']}" if was.get("line") else "")
+                  + (f" | {text(lang, 'hitcmd', id=str(f.get('id'))[:12])}" if f.get("exposition") else ""), file=sys.stderr)
     v = d.get("versions") or {}
-    hit = v.get("touches") or []
-    if hit:
-        worst = {"en": "worst: {g}", "fr": "la pire : {g}"}[lang].format(g=hit[0].get("gravite") or "?")
+    flawed = v.get("touches") or []
+    if flawed:
+        worst = {"en": "worst: {g}", "fr": "la pire : {g}"}[lang].format(g=flawed[0].get("gravite") or "?")
         # the server's followed list counts a flaw once even when two lock files hold two versions of the package
         followed = [x for x in v["liste"] if x.get("statut") == "ouverte"] if v.get("liste") is not None else None
         n = len(followed) if followed is not None else v.get("failles_total", 0)
-        say(lang, "flaws", n=n, worst=worst, p=len({x.get("paquet") for x in followed}) if followed is not None else len(hit),
-            names=", ".join(f"{t.get('paquet')} {t.get('version')}" for t in hit[:4]) + (" ..." if len(hit) > 4 else ""))
+        say(lang, "flaws", n=n, worst=worst, p=len({x.get("paquet") for x in followed}) if followed is not None else len(flawed),
+            names=", ".join(f"{t.get('paquet')} {t.get('version')}" for t in flawed[:4]) + (" ..." if len(flawed) > 4 else ""))
     return {"answer": d, "lang": lang, "md": md, "where": where, "surveys": surveys, "linked": linked, "maybe": maybe, "missing": missing,
             "proposed": proposed, "news": news,
             # the rows of a service, a platform or a software Mario's catalogue knows and no one described yet: the
@@ -1115,6 +1165,10 @@ def flaws_block(v: dict, lang: str) -> str:
                    "published before it, then change every secret this machine and its CI held since it was installed. "
                    "It stays the human's call: say what you would do and wait for their yes.\n")
         out += [f"- {x.get('paquet')} {x.get('version')}: [{x.get('faille')}]({x.get('lien')})"
+                # a version the project no longer has (Mario's dated history): nothing to remove, the secrets still to change
+                + (f" (GONE from the project: Mario saw it there from {str(x.get('vue_du') or '')[:10]} to "
+                   f"{str(x.get('vue_au') or '')[:10]}. Nothing to remove; the update repaired nothing, the secrets "
+                   "still have to change)" if x.get("passee") else "")
                 + (f" (id for POST /api/v1/versions/<id>/statut: {x['id']})" if x.get("id") else "") for x in trapped[:20]]
         out.append("")
     rows = [x for x in rows if x not in trapped]
@@ -1136,10 +1190,10 @@ def flaws_block(v: dict, lang: str) -> str:
             out.append(f"\n... and {len(rows) - 40} more on the dashboard.")
         out.append("\nUpdating a package is the human's call: say what you would change and wait for their yes. When the "
                    "human settles or sets one aside, tell Mario: POST /api/v1/versions/<id>/statut with "
-                   '{"statut": "regle" | "ignore" | "non_concerne" | "ouverte", "raison": "..."} '
+                   '{"statut": "regle" | "ignore" | "non_concerne" | "en_attente" | "ouverte", "raison": "..."} '
                    "(ids: " + ", ".join(f"{x.get('faille')}={x.get('id')}" for x in rows[:5] if x.get("id")) + ("..." if len(rows) > 5 else "") + "). When you update packages and leave "
                    "some flaws open (a major version that may break the app, no fixed version yet), record why on each one, "
-                   'so the human sees it on the dashboard: the same call with {"statut": "ouverte", "raison": "<why, and '
+                   'so the human sees it on the dashboard: the same call with {"statut": "en_attente", "raison": "<why, and '
                    'what it waits for>"}.\n')
     if done:
         out.append(f"## {h[8]}: {len(done)}\n")

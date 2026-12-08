@@ -28,6 +28,8 @@ LISTS = ("mario/tools.md", "MarioTools/MarioDependence.md")  # today's place, an
 EVERY = 4 * 3600  # one call to Mario per project at the start of sessions, at most every 4 hours
 REMIND = 24 * 3600  # the same open alerts are told at most once a day per project; a new alert, at once
 OPEN = re.compile(r"\d+ alert\(s\) still open|\d+ alerte\(s\) encore ouverte")
+# « was this project hit? » stays out of the start of a session (Ilias, 07/12/2026): the terminal, the dashboard and the mail say it
+HIT = re.compile(r" \| (?:was this project hit|ce projet a-t-il été touché|proof and keys to rotate|preuve et clés à changer)\b.*")
 CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "mario"
 MANIFESTS = {
     "package.json", "requirements.txt", "requirements-dev.txt", "pyproject.toml", "Pipfile", "setup.py", "setup.cfg",
@@ -262,7 +264,7 @@ def session(ev: dict):
     if first is None:
         return
     alerts = "\n".join([re.sub(r"\.\s.*", ".", lines[first].removeprefix("Mario: "))] +  # without "ask your AI"
-                       [line for line in lines[first + 1:] if line.startswith("  - ")])
+                       [HIT.sub("", line) for line in lines[first + 1:] if line.startswith("  - ")])
     told = hashlib.sha256(alerts.encode()).hexdigest()[:16]
     if last.get("told") == told and time.time() - last.get("told_at", 0) < REMIND:
         return  # the same alerts were told today, in another session: no noise, no tokens
