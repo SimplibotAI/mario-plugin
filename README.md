@@ -1,7 +1,61 @@
-# Mario for your coding AI
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-mario-white.svg">
+    <img src="assets/logo-mario-black.svg" alt="Mario logo" width="96" height="96">
+  </picture>
+</p>
 
-Your project depends on outside tools: payment services, databases, hosts, packages. When one of them has a security
-problem, you need to know. Mario watches them for you, and this plugin brings its alerts into the AI you code with.
+<h1 align="center">Mario Radar</h1>
+
+<p align="center">
+  <b>Your project runs on hundreds of services. Any of them can have a breach.<br>
+  Mario warns you first. Your agent does the rest.</b>
+</p>
+
+<p align="center">
+  <a href="https://marioradar.com">marioradar.com</a> ·
+  <a href="https://marioradar.com/comment-ca-marche">How it works</a> ·
+  <a href="https://marioradar.com/docs">Docs</a> ·
+  <a href="https://marioradar.com/prix">Pricing</a>
+</p>
+
+---
+
+## What Mario is
+
+Mario is a **security radar for projects built with AI**. When a tool or an online service your app depends on has a
+vulnerability or gets breached (a payment service, a database, a host, an npm package...), Mario warns you, or the AI
+you code with, and says what to do: the key to rotate, the version to install.
+
+It starts **from your code**, not from a checklist you fill in by hand. One line connects a project.
+
+| Without Mario | With Mario |
+|---|---|
+| You hear about the breach by chance, often too late | You are warned as soon as serious sources confirm it |
+| You search whether your project is affected | Mario already knows which of your projects use the tool, and where |
+| You decode a technical security advisory | A clear alert: what happened, how serious it is, what to do |
+| You fix it by hand | Your AI agent revokes the key, updates, redeploys |
+
+## How it works
+
+1. **Give one line to your agent**: `Check my project: https://marioradar.com/start`
+2. **Your agent takes the inventory**: packages, environment variable names, hosting, the APIs it calls. It sends Mario
+   **a list of names. Never a value, never a line of code.**
+3. **Mario watches** more than **33,000 sources** every hour (status pages, GitHub security advisories, vulnerability
+   databases, official accounts, vendor blogs) for more than **14,000 services** (figures shown on marioradar.com,
+   December 2026).
+4. **Seven AI agents** handle every piece of news: one reads the sources, one adds the signals (exploited or not, public
+   proof), one rates the severity, one finds the affected projects, one writes the alert, one reviews it, one sends it.
+5. **You are warned** by email, or on Discord, Slack, Telegram and other channels your agent connects. Your agent can
+   then apply the fix itself.
+
+**Free beta**: 2 projects, 100 tools per project, email alerts for serious issues, API and skill. No credit card.
+[Start free](https://marioradar.com/start).
+
+## The plugin
+
+This repository is the Mario plugin. It keeps Mario present while you code: a new dependency or a new version is
+watched without you thinking of it.
 
 It works with **Claude Code**, **OpenCode** (versions 1 and 2) and **Antigravity** (Google's coding tool, the `agy` command) and **GitHub Copilot CLI** (the `copilot` command).
 
