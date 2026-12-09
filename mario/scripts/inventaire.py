@@ -2149,6 +2149,9 @@ def verdict(md: Path, sheet: str, status: str, reason: str, steps: list):
     if waits and (status != "en_attente" or len(waits[0]) != 3):
         sys.exit('--waits goes with en_attente only, as --waits="<package> <family:release> <installed version>", '
                  'for example --waits="chromium Debian:13 156.0.8078.129-1~deb13u1" (dpkg-query -W chromium)')
+    if cves and not waits:
+        sys.exit('--cve names the flaws of the package in --waits: give --waits too, as --waits="<package> '
+                 '<family:release> <installed version>"')
     bad = [k for k in steps if not STEP_KEY.fullmatch(k)]
     if bad:
         sys.exit(f"Not a step key: {bad[0]} (q1, q2... for the steps of que_faire, g1, g2... for the human's)")
