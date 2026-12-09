@@ -1,7 +1,95 @@
-# Mario for your coding AI
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-mario-white.svg">
+    <img src="assets/logo-mario-black.svg" alt="Mario logo" width="96" height="96">
+  </picture>
+</p>
 
-Your project depends on outside tools: payment services, databases, hosts, packages. When one of them has a security
-problem, you need to know. Mario watches them for you, and this plugin brings its alerts into the AI you code with.
+<h1 align="center">Mario Radar</h1>
+
+<p align="center">
+  <b>Your project runs on hundreds of services. Any of them can have a breach.<br>
+  Mario warns you first. Your agent does the rest.</b>
+</p>
+
+<p align="center">
+  <a href="https://marioradar.com">marioradar.com</a> ·
+  <a href="https://marioradar.com/comment-ca-marche">How it works</a> ·
+  <a href="https://marioradar.com/docs">Docs</a> ·
+  <a href="https://marioradar.com/prix">Pricing</a>
+</p>
+
+---
+
+## What Mario is
+
+Mario is a **security radar for projects built with AI**. When a tool or an online service your app depends on has a
+vulnerability or gets breached (a payment service, a database, a host, an npm package...), Mario warns you, or the AI
+you code with, and says what to do: the key to rotate, the version to install.
+
+It starts **from your code**, not from a checklist you fill in by hand. One line connects a project.
+
+| Without Mario | With Mario |
+|---|---|
+| You hear about the breach by chance, often too late | You are warned as soon as serious sources confirm it |
+| You search whether your project is affected | Mario already knows which of your projects use the tool, and where |
+| You decode a technical security advisory | A clear alert: what happened, how serious it is, what to do |
+| You fix it by hand | Your AI agent revokes the key, updates, redeploys |
+
+## How it works
+
+1. **Give one line to your agent**: `Check my project: https://marioradar.com/start`
+2. **Your agent takes the inventory**: packages, environment variable names, hosting, the APIs it calls. It sends Mario
+   **a list of names. Never a value, never a line of code.**
+3. **Mario watches** more than **33,000 sources** every hour (status pages, GitHub security advisories, vulnerability
+   databases, official accounts, vendor blogs) for more than **14,000 services** (figures shown on marioradar.com,
+   December 2026).
+4. **Seven AI agents** handle every piece of news: one reads the sources, one adds the signals (exploited or not, public
+   proof), one rates the severity, one finds the affected projects, one writes the alert, one reviews it, one sends it.
+5. **You are warned** by email, or on Discord, Slack, Telegram and other channels your agent connects. Your agent can
+   then apply the fix itself.
+
+**Free beta**: 2 projects, 100 tools per project, email alerts for serious issues, API and skill. No credit card.
+[Start free](https://marioradar.com/start).
+
+## The plugin
+
+This repository is the Mario plugin. It keeps Mario present while you code: a new dependency or a new version is
+watched without you thinking of it.
+
+### What it does
+
+| Feature | What happens | Where it comes from |
+|---|---|---|
+| **Connect a project** | Ask your AI "Check my project with Mario". It lists the tools of your project, shows you the list and waits for your OK before sending anything | the skill (`mario/skills/mario/SKILL.md`) and `mario connect` |
+| **Alerts when you start** | At the start of a session, your AI tells you the alerts still open on your project | hook `session` |
+| **New tool spotted** | When your AI edits a dependency file or installs a package, it is reminded to add the new tool to your list (local check, nothing sent) | hook `changed` |
+| **Sync before a deploy** | Before a deploy (or a push) started by your AI, the list is sent to Mario so the new tools are watched | hook `ship` |
+| **Fix the alerts** | Ask "Handle my Mario alerts": your AI checks each alert against your code, then fixes what needs it | the skill |
+| **Was I hit?** | `mario exposed <alert>` looks for proof that a trapped package or a hacked vendor reached this machine (lock files, git history, installed packages, caches), and names the keys to rotate. Read only: it never runs the project's code nor opens a secret | `mario/scripts/mario-exposed.py` |
+| **Pull request check** | A GitHub Action fails a pull request that adds or changes a package hit by an open Mario alert, or whose new version has a known flaw ([OSV.dev](https://osv.dev)). Booby-trapped packages always fail. One comment, kept up to date. New: not tried on GitHub yet | `action.yml`, `mario/scripts/mario-pr.py` |
+
+The hooks and scripts use no AI of their own, and none of them can block your work: if Mario does not answer, everything goes on.
+
+### What is in this repository
+
+| Path | What it is |
+|---|---|
+| `.claude-plugin/marketplace.json` | Lets Claude Code install the plugin from this repository |
+| `mario/.claude-plugin/plugin.json`, `mario/.antigravity-plugin/plugin.json`, `mario/package.json` | The plugin's description for Claude Code, Antigravity and OpenCode |
+| `mario/hooks/hooks.json`, `mario/hooks.json` | The three moments the plugin acts (session start, after an edit, before a deploy) |
+| `mario/skills/mario/SKILL.md` | The skill: tells your AI how to use Mario. It reads the current procedure online at marioradar.com |
+| `mario/scripts/mario_hook.py` | The hooks for Claude Code and GitHub Copilot CLI |
+| `mario/scripts/mario_agy.py` | The same hooks, in the shape Antigravity expects |
+| `mario/opencode/index.js` | The same hooks for OpenCode 1 and 2 |
+| `mario/scripts/inventaire.py` | The survey: finds the outside tools of a project (packages, environment variable names, hosting, APIs) |
+| `mario/scripts/mario-sync.py` | Keeps your list (`mario/tools.md`) and your Mario account in step |
+| `mario/scripts/mario-exposed.py` | "Was I hit?" (see above) |
+| `mario/scripts/mario-pr.py`, `action.yml` | The pull request check and its GitHub Action |
+| `assets/` | The Mario logo |
+
+Every script is plain Python 3.9 or later, with no package to install. The plugin always runs its own copies of these
+scripts, never a script found in the folder you opened. Licence: MIT (`LICENSE`).
 
 It works with **Claude Code**, **OpenCode** (versions 1 and 2) and **Antigravity** (Google's coding tool, the `agy` command) and **GitHub Copilot CLI** (the `copilot` command).
 
