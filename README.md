@@ -57,6 +57,40 @@ It starts **from your code**, not from a checklist you fill in by hand. One line
 This repository is the Mario plugin. It keeps Mario present while you code: a new dependency or a new version is
 watched without you thinking of it.
 
+### What it does
+
+| Feature | What happens | Where it comes from |
+|---|---|---|
+| **Connect a project** | Ask your AI "Check my project with Mario". It lists the tools of your project, shows you the list and waits for your OK before sending anything | the skill (`mario/skills/mario/SKILL.md`) and `mario connect` |
+| **Alerts when you start** | At the start of a session, your AI tells you the alerts still open on your project | hook `session` |
+| **New tool spotted** | When your AI edits a dependency file or installs a package, it is reminded to add the new tool to your list (local check, nothing sent) | hook `changed` |
+| **Sync before a deploy** | Before a deploy (or a push) started by your AI, the list is sent to Mario so the new tools are watched | hook `ship` |
+| **Fix the alerts** | Ask "Handle my Mario alerts": your AI checks each alert against your code, then fixes what needs it | the skill |
+| **Was I hit?** | `mario exposed <alert>` looks for proof that a trapped package or a hacked vendor reached this machine (lock files, git history, installed packages, caches), and names the keys to rotate. Read only: it never runs the project's code nor opens a secret | `mario/scripts/mario-exposed.py` |
+| **Pull request check** | A GitHub Action fails a pull request that adds or changes a package hit by an open Mario alert, or whose new version has a known flaw ([OSV.dev](https://osv.dev)). Booby-trapped packages always fail. One comment, kept up to date. New: not tried on GitHub yet | `action.yml`, `mario/scripts/mario-pr.py` |
+
+None of this uses AI on your machine, and none of it can block your work: if Mario does not answer, everything goes on.
+
+### What is in this repository
+
+| Path | What it is |
+|---|---|
+| `.claude-plugin/marketplace.json` | Lets Claude Code install the plugin from this repository |
+| `mario/.claude-plugin/plugin.json`, `mario/.antigravity-plugin/plugin.json`, `mario/package.json` | The plugin's description for Claude Code, Antigravity and OpenCode |
+| `mario/hooks/hooks.json`, `mario/hooks.json` | The three moments the plugin acts (session start, after an edit, before a deploy) |
+| `mario/skills/mario/SKILL.md` | The skill: tells your AI how to use Mario. It reads the current procedure online at marioradar.com |
+| `mario/scripts/mario_hook.py` | The hooks for Claude Code and GitHub Copilot CLI |
+| `mario/scripts/mario_agy.py` | The same hooks, in the shape Antigravity expects |
+| `mario/opencode/index.js` | The same hooks for OpenCode 1 and 2 |
+| `mario/scripts/inventaire.py` | The survey: finds the outside tools of a project (packages, environment variable names, hosting, APIs) |
+| `mario/scripts/mario-sync.py` | Keeps your list (`mario/tools.md`) and your Mario account in step |
+| `mario/scripts/mario-exposed.py` | "Was I hit?" (see above) |
+| `mario/scripts/mario-pr.py`, `action.yml` | The pull request check and its GitHub Action |
+| `assets/` | The Mario logo |
+
+Every script is plain Python 3.9 or later, with no package to install. The plugin always runs its own copies of these
+scripts, never a script found in the folder you opened. Licence: MIT (`LICENSE`).
+
 It works with **Claude Code**, **OpenCode** (versions 1 and 2) and **Antigravity** (Google's coding tool, the `agy` command) and **GitHub Copilot CLI** (the `copilot` command).
 
 ## Before you start
