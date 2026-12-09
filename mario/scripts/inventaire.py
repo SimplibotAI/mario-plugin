@@ -31,9 +31,11 @@ it did not read. Use it when your human said to read the rest: it is slower on a
 
 READ ONLY on the project. It installs nothing, runs nothing of the project, sends nothing over the network.
 It prints NAMES only (packages, versions, variable names, domains, files), never the value of a variable,
-a key or a password. Standard Python 3.8+ only, no package to install.
+a key or a password. Standard Python 3.9+ only, no package to install.
 Source: https://marioradar.com/inventaire.py (MIT). Read it before running it if you like: it is short.
 """
+from __future__ import annotations
+
 import json
 import os
 import re
