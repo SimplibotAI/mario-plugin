@@ -12,6 +12,7 @@ It still answers under its own name, `python3 inventaire.py` with the same optio
     mario scan --fill mario/tools.md mario-reponse.json
     mario alerts mario/tools.md mario-reponse.json              (by its own name: --alerts)
     mario alerts --verdict mario/tools.md <sheet id> <status> "<reason>" [q1 g1 ...] [--also="Other project"]
+        [--waits="<package> <family:release> <installed version>"] [--cve=CVE-...,CVE-...]
 
 The list is mario/tools.md (MarioTools/MarioDependence.md in a project connected before 07/12/2026: same file, same
 options).
@@ -2108,7 +2109,10 @@ def alerts(md: Path, answer: Path):
     out("- `en_cours`: affected; you did your part, steps are left. Reason = what you changed, what is left and who does it.")
     out("- `en_attente`: you checked it, and nothing can be done in the project for now: the fix is not out yet, or it "
         "depends on a vendor or on a later release. Reason = what you wait for and when to look again. The sheet stays open "
-        "(you check it again at the next run) but the human sees it in amber, not in red.")
+        "(you check it again at the next run) but the human sees it in amber, not in red. When you wait for a system "
+        "package (the Chromium of a Debian image, a library of Ubuntu or Alpine), add "
+        '`--waits="<package> <family:release> <installed version>"` (read with `dpkg-query -W <package>` or `apk info -v`): '
+        "Mario checks OSV every few hours and turns the sheet red again the day the fixed version is out.")
     out("- `regle`: affected, and every step is done (all ticked). Reason = what was changed.")
     out("- `ignore`: only when the human decides not to fix it. Reason = their words.\n")
     out("Send one verdict per sheet, with the keys of the steps done (tick a human step only when the human said it is done):\n")
@@ -2135,7 +2139,16 @@ def verdict(md: Path, sheet: str, status: str, reason: str, steps: list):
     # --also="Other project": the same verdict for another project of the account, when the very same fix covers it
     # (one shared server updated once). Never for a project whose own code was not checked.
     also = [k[7:].strip() for k in steps if k.startswith("--also=") and k[7:].strip()]
-    steps = [k for k in steps if not k.startswith("--also=")]
+    # --waits="chromium Debian:13 156.0.8078.129-1~deb13u1": with en_attente, the package the project waits for (its
+    # name, its OSV family with the release, the installed version). Mario watches it and lifts the verdict when the
+    # distribution ships the fix, even when no article says so. --cve=CVE-2026-1,CVE-2026-2: the flaws that touch
+    # that package, when the sheet has none or lists flaws of other packages
+    waits = [k[8:].split() for k in steps if k.startswith("--waits=")]
+    cves = [x.strip().upper() for k in steps if k.startswith("--cve=") for x in k[6:].split(",") if x.strip()]
+    steps = [k for k in steps if not k.startswith(("--also=", "--waits=", "--cve="))]
+    if waits and (status != "en_attente" or len(waits[0]) != 3):
+        sys.exit('--waits goes with en_attente only, as --waits="<package> <family:release> <installed version>", '
+                 'for example --waits="chromium Debian:13 156.0.8078.129-1~deb13u1" (dpkg-query -W chromium)')
     bad = [k for k in steps if not STEP_KEY.fullmatch(k)]
     if bad:
         sys.exit(f"Not a step key: {bad[0]} (q1, q2... for the steps of que_faire, g1, g2... for the human's)")
@@ -2143,6 +2156,8 @@ def verdict(md: Path, sheet: str, status: str, reason: str, steps: list):
         sys.exit("Give the reason: your proof (version, file) or what was done and what is left.")
     body = {"statut": status, "raison": " ".join(reason.split())[:500], "etapes": steps}
     body.update({"projets": [project_of(lines, md)] + also} if also else {"projet": project_of(lines, md)})
+    if waits:
+        body["attend"] = {"paquet": waits[0][0], "ecosysteme": waits[0][1], "version": waits[0][2], "cve": cves}
     print(json.dumps(body, ensure_ascii=False))
 
 
