@@ -69,7 +69,7 @@ watched without you thinking of it.
 | **Was I hit?** | `mario exposed <alert>` looks for proof that a trapped package or a hacked vendor reached this machine (lock files, git history, installed packages, caches), and names the keys to rotate. Read only: it never runs the project's code nor opens a secret | `mario/scripts/mario-exposed.py` |
 | **Pull request check** | A GitHub Action fails a pull request that adds or changes a package hit by an open Mario alert, or whose new version has a known flaw ([OSV.dev](https://osv.dev)). Booby-trapped packages always fail. One comment, kept up to date. New: not tried on GitHub yet | `action.yml`, `mario/scripts/mario-pr.py` |
 
-None of this uses AI on your machine, and none of it can block your work: if Mario does not answer, everything goes on.
+The hooks and scripts use no AI of their own, and none of them can block your work: if Mario does not answer, everything goes on.
 
 ### What is in this repository
 
