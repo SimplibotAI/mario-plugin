@@ -903,8 +903,8 @@ def sync(root: Path, force: bool, connect: bool = False, same: bool = False):
     except (OSError, ValueError):
         state = {}
     lang = state.get("lang") if state.get("lang") in TEXT else lang_of()
-    text = md.read_text("utf-8", "replace")
-    lines = text.splitlines()
+    md_text = md.read_text("utf-8", "replace")
+    lines = md_text.splitlines()
     rows = inv.rows_from(lines)
     start = (rows[-1][0], rows[-1][2]) if rows else empty_table(lines)
     if not start:
@@ -917,7 +917,7 @@ def sync(root: Path, force: bool, connect: bool = False, same: bool = False):
     # 1. the rows the project gained since the last run (packages, then domains), at the end of the table
     added = inv.package_rows(rows or [(last, [""] * len(header), header)], surveys)
     added += inv.sure_rows(inv.rows_from(lines[:last + 1] + added), surveys, header)
-    added += domain_rows(text + "\n" + "\n".join(added), rows, surveys, header, own)
+    added += domain_rows(md_text + "\n" + "\n".join(added), rows, surveys, header, own)
     lines[last + 1:last + 1] = added
     rows = inv.rows_from(lines)  # again, the new rows included
     inherited = inherit_nothing(lines, rows)  # a new row of a name judged "nothing to follow" already (another address of it)
@@ -943,12 +943,12 @@ def sync(root: Path, force: bool, connect: bool = False, same: bool = False):
         force = True
     if not (force or added or state.get("list") != print_):  # an empty cell Mario already saw: no new call
         if inherited:  # only a row that took its name's "nothing to follow": written, no call
-            _write(md, lines, text, lang, inherited)
+            _write(md, lines, md_text, lang, inherited)
         return  # nothing new: no call, nothing said
     k = key()
     if not k:
         if added or inherited:
-            _write(md, lines, text, lang, len(added) or inherited)
+            _write(md, lines, md_text, lang, len(added) or inherited)
         trouble(root, lang, TEXT[lang]["nokey"], "fix_key")
         return
     ident = project_id_of(lines)
@@ -976,7 +976,7 @@ def sync(root: Path, force: bool, connect: bool = False, same: bool = False):
         err = err if isinstance(err, dict) else {}
         why = (err.get("error") if lang == "en" else err.get("erreur")) or err.get("erreur") or e.reason
         if added or inherited:
-            _write(md, lines, text, lang, len(added) or inherited)
+            _write(md, lines, md_text, lang, len(added) or inherited)
         if connect and err.get("raison") in ("projet_existant", "projet_inconnu"):  # a question for the human, no breakdown
             say(lang, "refused", why=f"{e.code}, {why}")
             return {"refused": err.get("raison"), "why": why, "md": md, "project": project}
@@ -984,12 +984,12 @@ def sync(root: Path, force: bool, connect: bool = False, same: bool = False):
         return
     except (urllib.error.URLError, OSError, ValueError) as e:
         if added or inherited:
-            _write(md, lines, text, lang, len(added) or inherited)
+            _write(md, lines, md_text, lang, len(added) or inherited)
         trouble(root, lang, TEXT[lang]["down"].format(why=str(getattr(e, "reason", e))[:80]), "fix_down")
         return
     if not isinstance(d, dict) or "annuaire" not in d or (ask and "propositions" not in d):
         if added or inherited:
-            _write(md, lines, text, lang, len(added) or inherited)
+            _write(md, lines, md_text, lang, len(added) or inherited)
         trouble(root, lang, TEXT[lang]["refused"].format(why="unexpected answer"))
         return
     lang = lang_of(d, lang)
@@ -1005,7 +1005,7 @@ def sync(root: Path, force: bool, connect: bool = False, same: bool = False):
     # the fingerprint below would hold a slug the file does not, and every run would send again
     if added or changed or inherited or ided:
         lines = [re.sub(r"^Last check:.*$", f"Last check: {date.today().isoformat()}", x) for x in lines]
-        _write(md, lines, text, lang, len(added) or changed or inherited)
+        _write(md, lines, md_text, lang, len(added) or changed or inherited)
     tools2, ask2, none2 = sorted_rows(rows)  # what the next run will send
     more = hashlib.sha256(json.dumps([clues, aside, ask2, none2, nothing, inv.names_of(rows), versions], sort_keys=True).encode()).hexdigest()[:16]
     sent_print = fingerprint(inv.project_of(lines, md), tools2, more)
