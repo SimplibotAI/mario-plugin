@@ -237,7 +237,7 @@ def mario_check(root: Path, pkgs: list) -> tuple:
                     "level": MARIO_LEVELS.get(str(a.get("gravite") or "").lower(), 0),
                     "trap": a.get("categorie") == "paquet-piege", "paquet": a.get("paquet") or {},
                     "sure": a.get("version_touchee") is True, "fixed": (a.get("corrigees") or [])[:3],
-                    "exploited": a.get("statut") == "exploitee", "lien": d.get("tableau") or URL + "/tableau"})
+                    "exploited": a.get("statut") == "exploitee", "lien": d.get("tableau") or URL + "/dashboard"})
     return out, None, (d.get("projet") or {}).get("nom")
 
 
