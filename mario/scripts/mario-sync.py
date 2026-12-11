@@ -426,11 +426,13 @@ def above(cwd: Path) -> Path:
 
 
 def name_of_folder(root: Path) -> str:
-    """The project's name from its folder. A git worktree or a second checkout is named after the main copy of the
-    repository, never after the worktree's own folder (test of 11/12/2026: « simplibot-mario » for Simplibot)."""
+    """The project's name from its folder. A git worktree is named after the main copy of the repository, never after
+    the worktree's own folder (test of 11/12/2026: « simplibot-mario » for Simplibot); a second clone keeps its own."""
+    # a pre-push hook run from a worktree exports GIT_DIR: git would then answer for that worktree whatever the folder
+    env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR")}
     try:
         out = subprocess.run(["git", "-C", str(root), "rev-parse", "--path-format=absolute", "--show-toplevel",
-                              "--git-common-dir"], capture_output=True, text=True, timeout=10)
+                              "--git-common-dir"], capture_output=True, text=True, timeout=10, env=env)
         top, common = (Path(x) for x in out.stdout.split("\n")[:2]) if out.returncode == 0 else (None, None)
     except (OSError, subprocess.SubprocessError, ValueError):
         top, common = None, None
@@ -515,7 +517,7 @@ def domain_rows(text: str, rows: list, surveys: list, header: list, own: set) ->
     _, left, _ = inv.uncovered(text, surveys)
     hosts = next((d for t, _, d in left if t == DOMAINS), {})
     seen, added = set(), []
-    settled = {x["nom"].lower() for t in (NOT_TOOL, NOTHING, ASIDE) for x in set_aside(text, t)}
+    settled = {x["nom"].lower() for t in (NOT_TOOL, NOTHING, ASIDE) for x in set_aside(text, t, cap=100000)}
     for h in sorted(hosts):
         p = h.lower().split(".")
         cut = 3 if len(p) >= 3 and len(p[-1]) == 2 and p[-2] in inv.SECOND_LEVEL else 2
@@ -689,7 +691,7 @@ def row_versions(rows: list, versions: dict, exact) -> dict:
     return out
 
 
-def set_aside(text: str, title: str = ASIDE) -> list:
+def set_aside(text: str, title: str = ASIDE, cap: int = 200) -> list:
     """The tools the list sets aside on purpose: [{"nom", "raison"}] from the lines `- Tool: reason` under `## Set aside`
     (or under another section of the same shape, `## Nothing to follow`)."""
     m = re.search(r"(?mis)^" + re.escape(title) + r"[^\n]*\n(.*?)(?=^## |\Z)", text)
@@ -700,7 +702,7 @@ def set_aside(text: str, title: str = ASIDE) -> list:
             name, why = x.group(1).replace("`", "").strip()[:120], x.group(2).strip()[:500]
             if name and len(why) >= 3:
                 out[name.lower()] = {"nom": name, "raison": why}
-    return list(out.values())[:200]
+    return list(out.values())[:cap]
 
 
 def drop(lines: list, items: list, title: str = ASIDE, note: str = ASIDE_NOTE) -> list:
@@ -1092,7 +1094,9 @@ def sync(root: Path, force: bool, connect: bool = False, same: bool = False):
     flawed = [t for t in v.get("touches") or [] if followed is None or t.get("paquet") in open_pkgs]
     if flawed:
         worst = {"en": "worst: {g}", "fr": "la pire : {g}"}[lang].format(g=flawed[0].get("gravite") or "?")
-        n = len(followed) if followed is not None else v.get("failles_total", 0)
+        # the same packages as the names: a flaw of a version already left (not in `touches`) is not counted
+        n = len([x for x in followed if x.get("paquet") in {t.get("paquet") for t in flawed}]) if followed is not None \
+            else v.get("failles_total", 0)
         say(lang, "flaws", n=n, worst=worst, p=len({t.get("paquet") for t in flawed}),
             names=", ".join(f"{t.get('paquet')} {t.get('version')}" for t in flawed[:4]) + (" ..." if len(flawed) > 4 else ""))
     return {"answer": d, "lang": lang, "md": md, "where": where, "surveys": surveys, "linked": linked, "maybe": maybe, "missing": missing,

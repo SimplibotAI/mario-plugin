@@ -79,7 +79,7 @@ ENV_IN_CODE = re.compile(
 # (`[[144863, "POSTHOG_KEY_MAIN"], ...]` then `env[secret]`): in a file that indexes env with a variable, a quoted
 # UPPER_SNAKE name holding KEY, TOKEN, SECRET, PASSWORD or DSN is a variable it reads (11/12/2026).
 ENV_INDEX = re.compile(r"\benv\s*\[\s*[A-Za-z_$][\w$.]*\s*\]")
-SECRET_LITERAL = re.compile(r"['\"`]([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)['\"`]")
+SECRET_LITERAL = re.compile(r"[\[,]\s*['\"`]([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)['\"`]")  # an item of a list, not any string
 SECRET_WORD = re.compile(r"(^|_)(KEY|TOKEN|SECRET|PASSWORD|DSN)(_|$)")
 JS_EXT = {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"}
 NOT_CODE = re.compile(r"(^|/)(__tests__|__fixtures__|fixtures|__mocks__|test|tests|\w+Tests|spec|e2e|docs?|examples?|samples?|"
@@ -92,6 +92,11 @@ NOT_CODE = re.compile(r"(^|/)(__tests__|__fixtures__|fixtures|__mocks__|test|tes
 NOT_SCRIPT = re.compile(r"(^|/)(__tests__|__fixtures__|fixtures|__mocks__|test|tests|\w+Tests|spec|e2e|examples?|samples?|"
                         r"archives?|backups?|node_modules|vendor)(/|$)|\.generated\.|\.min\.|\.(test|spec|stories)\.|_tests?\.|"
                         r"(^|/)test_[^/]*$", re.I)
+# What a script's URL is in: tests, examples, archives, and the folders of data, translations and outputs are only
+# mentions (a locales/fr.ts link, a data/partners.ts list, a scraped bundle); marketing/, docs/ and tools/ scripts call
+# what they name (adversarial review of 11/12/2026)
+NOT_SIDE = re.compile(NOT_SCRIPT.pattern + r"|(^|/)(data|datasets|locales?|i18n|translations|screenshots|research|outputs?)(/|$)",
+                      re.I)
 HINTS = [  # code patterns that reveal a product the domains and packages do not name
     (r"\bonSchedule\(|functions\.pubsub\.schedule", "Google Cloud Scheduler (scheduled Firebase functions)"),
     (r"\bonMessagePublished\(|pubsub\.topic\(", "Google Cloud Pub/Sub"),
@@ -776,10 +781,10 @@ def survey(root: Path) -> dict:
                 for m in SECRET_LITERAL.finditer(text):
                     if SECRET_WORD.search(m.group(1)):
                         env_code[m.group(1)].add(r)
-            # A side script (marketing/, docs/, research/...) really calls what it names, in any language (its imports
+            # A side script (marketing/, docs/, tools/...) really calls what it names, in any language (its imports
             # are only read for Python and JavaScript, where the parsers are);
             # a data or config file there is only a mention (api.elevenlabs.io in marketing/.../gen_music.py, 11/12/2026)
-            aside = bool((NOT_SCRIPT if ext in SCRIPT_EXT else NOT_CODE).search(r))
+            aside = bool((NOT_SIDE if ext in SCRIPT_EXT else NOT_CODE).search(r))
             for m in URL.finditer(text):
                 host = m.group(1).lower().rstrip(".")
                 if NOISE_DOMAINS.search(host) or host.endswith((".png", ".jpg", ".svg", ".internal")):
