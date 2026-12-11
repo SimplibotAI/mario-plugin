@@ -425,6 +425,21 @@ def above(cwd: Path) -> Path:
     return cwd
 
 
+def name_of_folder(root: Path) -> str:
+    """The project's name from its folder. A git worktree or a second checkout is named after the main copy of the
+    repository, never after the worktree's own folder (test of 11/12/2026: « simplibot-mario » for Simplibot)."""
+    try:
+        out = subprocess.run(["git", "-C", str(root), "rev-parse", "--path-format=absolute", "--show-toplevel",
+                              "--git-common-dir"], capture_output=True, text=True, timeout=10)
+        top, common = (Path(x) for x in out.stdout.split("\n")[:2]) if out.returncode == 0 else (None, None)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        top, common = None, None
+    # only at the top of a worktree: a project in a sub-folder of a monorepo keeps its own folder's name
+    if top and common and top.resolve() == root.resolve() and common.name == ".git" and common.parent.resolve() != top.resolve():
+        return common.parent.name
+    return root.name
+
+
 def root_of(arg: str | None) -> Path:
     """The project: the folder given, else the one this file sits in (mario/lib/, or MarioTools/ before), else the
     one the current folder belongs to. The folder of the installed command is named mario too: it is a project only
@@ -493,16 +508,20 @@ def to_main(stdin_text: str) -> bool:
 
 def domain_rows(text: str, rows: list, surveys: list, header: list, own: set) -> list:
     """One `service` row for each domain the code calls that no row names, under its registrable name
-    (`xyz.supabase.co` gives `supabase.co`): the name Mario's catalogue knows."""
+    (`xyz.supabase.co` gives `supabase.co`): the name Mario's catalogue knows. A domain the list already settled
+    under `## Not a tool`, `## Nothing to follow` or `## Set aside` comes back no more (before 11/12/2026, `--skip
+    "vercel.app: ..."` was written and the row came back at the next run)."""
     import inventaire as inv
     _, left, _ = inv.uncovered(text, surveys)
     hosts = next((d for t, _, d in left if t == DOMAINS), {})
     seen, added = set(), []
+    settled = {x["nom"].lower() for t in (NOT_TOOL, NOTHING, ASIDE) for x in set_aside(text, t)}
     for h in sorted(hosts):
         p = h.lower().split(".")
         cut = 3 if len(p) >= 3 and len(p[-1]) == 2 and p[-2] in inv.SECOND_LEVEL else 2
         base = ".".join(p[-cut:])
-        if base in seen or inv.squash(inv.brand(h)) in own or re.search(r"[|`\r\n]", h):
+        if base in seen or base in settled or h.lower() in settled or inv.squash(inv.brand(h)) in own \
+                or re.search(r"[|`\r\n]", h):
             continue
         seen.add(base)
         files = sorted(hosts[h])
@@ -912,7 +931,7 @@ def sync(root: Path, force: bool, connect: bool = False, same: bool = False):
         return
     last, header = start
     surveys = [inv.survey(root)]
-    own = {inv.squash(root.name), inv.squash(inv.project_of(lines, md))}
+    own = {inv.squash(root.name), inv.squash(name_of_folder(root)), inv.squash(inv.project_of(lines, md))}
 
     # 1. the rows the project gained since the last run (packages, then domains), at the end of the table
     added = inv.package_rows(rows or [(last, [""] * len(header), header)], surveys)
@@ -929,6 +948,8 @@ def sync(root: Path, force: bool, connect: bool = False, same: bool = False):
     project = inv.project_of(lines, md)
     tools, ask, none = sorted_rows(rows)
     clues, where = clues_of(surveys)
+    # only what was set aside on purpose goes; `## Not a tool` stays in the file, as its header promises (PR 206 sent it
+    # for a while on 11/12/2026: a clue skipped at step 1 then hid the service step 3 must still ask about)
     aside = set_aside("\n".join(lines))
     # Mario's limits: 2000 names, 120 characters each (a longer one would refuse the whole call)
     nothing = sorted(({" ".join(name_of(c, h).split())[:120] for _, c, h in rows if cell_of(c, h).lower() == NOTHING_CELL}
@@ -1043,6 +1064,8 @@ def sync(root: Path, force: bool, connect: bool = False, same: bool = False):
     fresh_slugs = {s.get("slug") for t, s in linked if inv.squash(t) in new_names}
     open_ = [f for f in d.get("alertes") or [] if isinstance(f, dict)
              and (not f.get("suivi") or (f.get("suivi") or {}).get("statut") in ("en_cours", "en_attente"))
+             # a flaw with no fixed version named yet (a_surveiller): Mario watches for its fix, nothing for the agent
+             and not (not f.get("suivi") and f.get("a_surveiller") and not f.get("attente_levee"))
              # a package the list does not name: an alert only when a lock file of the project has it (tri_projets.py).
              # Not for a compromise: the trapped version may have come and gone, mario-exposed.py reads the history
              and (not f.get("a_chercher_dans_les_verrous") or f.get("exposition")
@@ -1061,13 +1084,16 @@ def sync(root: Path, force: bool, connect: bool = False, same: bool = False):
                   + (f" | {TEXT[lang]['hit']}: {was['line']}" if was.get("line") else "")
                   + (f" | {text(lang, 'hitcmd', id=str(f.get('id'))[:12])}" if f.get("exposition") else ""), file=sys.stderr)
     v = d.get("versions") or {}
-    flawed = v.get("touches") or []
+    # the server's followed list counts a flaw once even when two lock files hold two versions of the package
+    followed = [x for x in v["liste"] if x.get("statut") == "ouverte"] if v.get("liste") is not None else None
+    # only the packages that still have an open flaw: one already settled, ignored or left waiting on purpose is not
+    # named again (before 11/12/2026: « 0 known flaw(s) in 0 package(s): npm:ws 8.21.0, ... »)
+    open_pkgs = {x.get("paquet") for x in followed or []}
+    flawed = [t for t in v.get("touches") or [] if followed is None or t.get("paquet") in open_pkgs]
     if flawed:
         worst = {"en": "worst: {g}", "fr": "la pire : {g}"}[lang].format(g=flawed[0].get("gravite") or "?")
-        # the server's followed list counts a flaw once even when two lock files hold two versions of the package
-        followed = [x for x in v["liste"] if x.get("statut") == "ouverte"] if v.get("liste") is not None else None
         n = len(followed) if followed is not None else v.get("failles_total", 0)
-        say(lang, "flaws", n=n, worst=worst, p=len({x.get("paquet") for x in followed}) if followed is not None else len(flawed),
+        say(lang, "flaws", n=n, worst=worst, p=len({t.get("paquet") for t in flawed}),
             names=", ".join(f"{t.get('paquet')} {t.get('version')}" for t in flawed[:4]) + (" ..." if len(flawed) > 4 else ""))
     return {"answer": d, "lang": lang, "md": md, "where": where, "surveys": surveys, "linked": linked, "maybe": maybe, "missing": missing,
             "proposed": proposed, "news": news,
@@ -1583,9 +1609,10 @@ def main():
             return
         try:
             if not md.is_file():  # first time: the list is written here, the survey fills it
-                name = next((a.split("=", 1)[1] for a in args if a.startswith("--project=")), "") or root.name
+                name = next((a.split("=", 1)[1] for a in args if a.startswith("--project=")), "") or name_of_folder(root)
                 md.parent.mkdir(exist_ok=True)
-                write_atomic(md, NEW_LIST.format(project=re.sub(r"[\r\n]+", " ", name).strip()[:80], folder=root,
+                # "Folders" stays relative: the list is committed, a path of this computer has nothing to do there
+                write_atomic(md, NEW_LIST.format(project=re.sub(r"[\r\n]+", " ", name).strip()[:80], folder=".",
                                                  day=date.today().isoformat()))
             else:  # a list never sent (or written before the ids): --project names it, after Mario said the name is taken
                 name = next((a.split("=", 1)[1] for a in args if a.startswith("--project=")), "")

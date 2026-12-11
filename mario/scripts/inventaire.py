@@ -58,6 +58,8 @@ CODE_EXT = {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".vue", ".svelte", ".a
             ".html", ".yml", ".yaml", ".toml", ".json", ".plist", ".xml", ".gradle", ".tf", ".ini", ".cfg", ".conf",
             ".css", ".scss"}
 DOC_EXT = {".md", ".mdx", ".txt", ".rst"}
+SCRIPT_EXT = CODE_EXT - {".html", ".yml", ".yaml", ".toml", ".json", ".plist", ".xml", ".ini", ".cfg", ".conf", ".css",
+                         ".scss", ".sql"}
 NOISE_DOMAINS = re.compile(
     r"(^|\.)(localhost|example\.(com|org|net)|w3\.org|schemas\.(android|microsoft)\.com|apple\.com/DTDs|"
     r"xmlns\.com|purl\.org|json-schema\.org|schema\.org|ietf\.org|mozilla\.org|wikipedia\.org|"
@@ -72,7 +74,14 @@ ENV_IN_CODE = re.compile(
     r"os\.getenv\(\s*['\"]|getenv\(\s*['\"]|Deno\.env\.get\(\s*['\"]|env\(\s*['\"]|ENV\[\s*['\"]|"
     r"Environment\.GetEnvironmentVariable\(\s*\"|System\.getenv\(\s*\"|ProcessInfo\.processInfo\.environment\[\s*\"|"
     r"Constants\.expoConfig\??\.extra\??\.|secrets\.|vars\.|\$\{\{\s*secrets\.|defineSecret\(\s*['\"]|defineString\(\s*['\"]|"
-    r"defineInt\(\s*['\"]|Bundle\.main\.object\(forInfoDictionaryKey:\s*\")([A-Za-z_][A-Za-z0-9_]{2,})")
+    r"defineInt\(\s*['\"]|Bundle\.main\.object\(forInfoDictionaryKey:\s*\"|\benv\[\s*['\"])([A-Za-z_][A-Za-z0-9_]{2,})")
+# Workers and Pages Functions read their secrets as env[name], the names often written in a list next to it
+# (`[[144863, "POSTHOG_KEY_MAIN"], ...]` then `env[secret]`): in a file that indexes env with a variable, a quoted
+# UPPER_SNAKE name holding KEY, TOKEN, SECRET, PASSWORD or DSN is a variable it reads (11/12/2026).
+ENV_INDEX = re.compile(r"\benv\s*\[\s*[A-Za-z_$][\w$.]*\s*\]")
+SECRET_LITERAL = re.compile(r"['\"`]([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)['\"`]")
+SECRET_WORD = re.compile(r"(^|_)(KEY|TOKEN|SECRET|PASSWORD|DSN)(_|$)")
+JS_EXT = {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"}
 NOT_CODE = re.compile(r"(^|/)(__tests__|__fixtures__|fixtures|__mocks__|test|tests|\w+Tests|spec|e2e|docs?|examples?|samples?|"
                       r"data|datasets|locales?|i18n|translations|screenshots|marketing[\w-]*|research|outputs?|archives?|backups?)(/|$)|"
                       r"\.generated\.|\.min\.|\.(test|spec|stories)\.|_tests?\.|(^|/)test_[^/]*$|"
@@ -763,7 +772,14 @@ def survey(root: Path) -> dict:
             for m in ENV_IN_CODE.finditer(text):
                 if m.group(1).isupper() or "_" in m.group(1):
                     env_code[m.group(1)].add(r)
-            aside = bool(NOT_CODE.search(r))
+            if ext in JS_EXT and ENV_INDEX.search(text):
+                for m in SECRET_LITERAL.finditer(text):
+                    if SECRET_WORD.search(m.group(1)):
+                        env_code[m.group(1)].add(r)
+            # A side script (marketing/, docs/, research/...) really calls what it names, in any language (its imports
+            # are only read for Python and JavaScript, where the parsers are);
+            # a data or config file there is only a mention (api.elevenlabs.io in marketing/.../gen_music.py, 11/12/2026)
+            aside = bool((NOT_SCRIPT if ext in SCRIPT_EXT else NOT_CODE).search(r))
             for m in URL.finditer(text):
                 host = m.group(1).lower().rstrip(".")
                 if NOISE_DOMAINS.search(host) or host.endswith((".png", ".jpg", ".svg", ".internal")):
