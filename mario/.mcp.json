@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "marioradar": {
+      "command": "python3",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/mario-mcp.py"]
+    }
+  }
+}

@@ -9,7 +9,8 @@ mauvaise version a pu passer puis être remplacée. Cette commande prend une fic
 `exposition` (la fenêtre d'attaque, les versions exactes, les traces à chercher, la portée du vol de clés) et cherche
 des preuves sur la machine, de la plus forte à la plus faible :
 
-  1. les fichiers de verrou d'aujourd'hui (package-lock.json, uv.lock...) ;
+  1. les fichiers de verrou d'aujourd'hui (package-lock.json, uv.lock...), et ce que le projet demande
+     (package.json, pyproject.toml...) quand aucun verrou ne dit quelle version est venue ;
   2. leur historique git pendant la fenêtre d'attaque ;
   3. les paquets installés (node_modules, site-packages), avec leur date ;
   4. les caches de téléchargement (npm, npx, bun, yarn, uv) ;
@@ -73,6 +74,13 @@ LOCK_ECO = {"package-lock.json": "npm", "npm-shrinkwrap.json": "npm", "pnpm-lock
 NAME_OK = {"npm": re.compile(r"^(?:@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*$", re.I)}
 NAME_ANY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
 VERSION_OK = re.compile(r"^[0-9A-Za-z][0-9A-Za-z.+!_-]{0,60}$")
+# What asks for packages (a manifest), by ecosystem. A lock file records the version an install took; a manifest only
+# asks ("^21.4"): with no lock file, nothing remembers what came during the window.
+MANIFEST_ECO = {"package.json": "npm", "pyproject.toml": "pypi", "Pipfile": "pypi", "setup.py": "pypi", "setup.cfg": "pypi",
+                "Gemfile": "rubygems", "go.mod": "go", "Cargo.toml": "cargo", "composer.json": "composer"}
+MAX_MANIFESTS = 3000
+ONE_VERSION = re.compile(r"\d+(?:\.\d+)*(?:[-+][0-9A-Za-z.+-]*|\.?[A-Za-z][0-9A-Za-z.+-]*)?")
+PY_DEP = r"""["']\s*([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]"']*\])?\s*([=<>!~^@][^"';]*)?"""  # as inventaire.survey reads them
 # names every machine has: their existence proves nothing, whatever the sources say of them
 BANAL = {".zshrc", ".bashrc", ".bash_profile", ".profile", ".zprofile", ".zshenv", ".env", ".npmrc", ".gitignore", ".git",
          "package.json", "package-lock.json", "yarn.lock", "node_modules", "index.js", "main.js", "main.py", "setup.py",
@@ -133,6 +141,116 @@ class Target:
         return True if any(h is True for h in hits) else (None if None in hits else False)
 
 
+def manifest_eco(f: Path):
+    """The ecosystem a file asks packages for, or None."""
+    if re.fullmatch(r"requirements[\w.-]*\.(?:txt|in)", f.name) or (f.parent.name == "requirements" and f.suffix in (".txt", ".in")):
+        return "pypi"
+    return "rubygems" if f.name.endswith(".gemspec") else MANIFEST_ECO.get(f.name)
+
+
+def one_version(eco: str, spec: str):
+    """The single version a manifest's wording allows ("21.5.0", "==1.2.3", "=1.2.3" for Cargo), or None for a range,
+    a tag or an address. npm and Cargo read "1.2" as a range (1.2.x): there, three numbers or it is no single version."""
+    s = str(spec or "").strip()
+    if eco == "cargo":
+        if not s.startswith("="):
+            return None  # "1.2.3" alone is ^1.2.3 for Cargo
+        s = s[1:]
+    elif eco == "pypi":
+        if s.startswith("=="):
+            s = s.lstrip("=")
+        elif not s[:1].isdigit():  # a bare version is exact for Poetry; ">=", "~=", "^", "*" are ranges
+            return None
+    else:
+        s = s.lstrip("=")
+    s = s.strip().lstrip("v")
+    if not s or len(s) > 64 or not ONE_VERSION.fullmatch(s) or re.search(r"(?:^|\.)[xX](?:\.|$)", s):
+        return None
+    return s if s.count(".") >= 2 or eco not in ("npm", "cargo") else None
+
+
+def requirement_lines(text: str) -> list:
+    """The lines of a requirements file: [(name, what is asked)]. A line with no name (an address, a folder) has ""."""
+    out = []
+    for line in text.splitlines():
+        line = line.split(" #")[0].strip().rstrip("\\").strip()
+        if not line or line.startswith(("#", "-")):
+            continue
+        m = re.match(r"([A-Za-z0-9][A-Za-z0-9._-]*)[ \t]*(?:\[[^\]]*\])?[ \t]*(.*)", line)
+        if not m or m.group(2).startswith(("+", ":", "/")):  # git+https://..., https://..., a path
+            out.append(("", line[:60]))
+        else:
+            out.append((m.group(1), m.group(2).split(";")[0].split(" --")[0].strip()))
+    return out
+
+
+def asked(eco: str, name: str, text: str, inv):
+    """What a manifest asks for: [(package, version asked, counts)], or None when it cannot be read. `counts` is False
+    for what is named without being a dependency for sure (what builds the project, a word of setup.py): it is
+    looked up by name, but is no reason alone to doubt a project. Names and version wordings only, nothing is run."""
+    out = []
+    if name in ("package.json", "composer.json"):
+        try:
+            d = json.loads(text)
+        except ValueError:
+            return None
+        scopes = ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies") if eco == "npm" else ("require", "require-dev")
+        for scope in scopes:
+            deps = d.get(scope) if isinstance(d, dict) else None
+            for k, v in (deps.items() if isinstance(deps, dict) else ()):
+                k, v = str(k), str(v)
+                if eco == "npm":
+                    if v.startswith(("workspace:", "file:", "link:", "portal:")):
+                        continue  # a package of this repository
+                    alias = re.match(r"npm:((?:@[^@/\s]+/)?[^@\s]+)(?:@(.*))?$", v)  # "x": "npm:nx@21.5.0"
+                    if alias:
+                        k, v = alias.group(1), alias.group(2) or ""
+                elif re.match(r"(?:php|hhvm|composer)(?:-|$)|ext-|lib-", k):
+                    continue  # the platform, not a package
+                out.append((k, v, True))
+    elif eco == "pypi" and name in ("pyproject.toml", "Pipfile"):
+        lists = [(c, True) for c in inv.bracket_lists(text, "dependencies")] + [(c, False) for c in inv.bracket_lists(text, "requires")]
+        for sec in re.findall(r"(?ms)^\[(?:project\.optional-dependencies|dependency-groups|tool\.uv)\](.*?)(?=^\[|\Z)", text):
+            lists += [(c, True) for c in inv.bracket_lists(sec, r"[\w.-]+")]
+        for chunk, counts in lists:
+            out += [(m.group(1), (m.group(2) or "").strip(), counts) for m in re.finditer(PY_DEP, chunk)]
+        for chunk in re.findall(r"(?ms)^\[(?:tool\.poetry\.(?:group\.[\w-]+\.)?(?:dev-)?dependencies|packages|dev-packages)\](.*?)(?=^\[|\Z)", text):
+            for m in re.finditer(r"""(?m)^\s*["']?([A-Za-z0-9][A-Za-z0-9._-]*)["']?\s*=\s*(?:["']([^"'\n]*)["']|\{[^}\n]*version\s*=\s*["']([^"']*))?""", chunk):
+                if m.group(1).lower() != "python":
+                    out.append((m.group(1), (m.group(2) or m.group(3) or "").strip(), True))
+    elif eco == "pypi" and name == "setup.py":  # every quoted word that reads as a requirement: looked up by name only
+        out = [(m.group(1), (m.group(2) or "").strip(), False) for m in re.finditer(PY_DEP, text)]
+        if re.search(r"(?:install_requires|extras_require)\s*=\s*[\[{(]?\s*[\"'A-Za-z]", text):
+            out.append(("", "", True))
+    elif eco == "pypi" and name == "setup.cfg":
+        out = [(m.group(1), (m.group(2) or "").strip(), False) for m in re.finditer(
+            r"(?m)^[ \t]+([A-Za-z0-9][A-Za-z0-9._-]*)[ \t]*(?:\[[^\]\n]*\])?[ \t]*([=<>!~][^;#\n]*)?[ \t]*(?:[;#][^\n]*)?$", text)]
+        if re.search(r"(?m)^install_requires[ \t]*=[ \t]*(?:\S|\n[ \t]+\S)", text):
+            out.append(("", "", True))
+    elif eco == "pypi":
+        out = [(n, s, True) for n, s in requirement_lines(text)]
+    elif eco == "rubygems":
+        word = r"""^\s*gem\s+""" if name == "Gemfile" else r"""add(?:_runtime|_development)?_dependency\s*\(?\s*"""
+        out = [(m.group(1), m.group(2) or "", True)
+               for m in re.finditer(word + r"""['"]([^'"\n]+)['"](?:\s*,\s*['"]([^'"\n]+)['"])?""", text, re.M)]
+    elif eco == "go":  # go.mod names every module with the version it selects: it is its own record
+        out = [(m.group(1), m.group(2), False) for m in re.finditer(r"(?m)^\s*(?:require\s+)?([a-z0-9.-]+\.[a-z]{2,}/\S+)\s+(v\S+)", text)]
+    elif eco == "cargo":
+        for sec in re.findall(r"(?ms)^\[(?:workspace\.|target\.[^\n]+?\.)?(?:dev-|build-)?dependencies\]\s*$(.*?)(?=^\[|\Z)", text):
+            for m in re.finditer(r'(?m)^([A-Za-z0-9_-]+)\s*=\s*(?:"([^"]+)"|(\{[^}\n]*\}))?', sec):
+                table = m.group(3) or ""
+                real, ver = re.search(r'package\s*=\s*"([^"]+)"', table), re.search(r'version\s*=\s*"([^"]+)"', table)
+                if "path" in table and not ver:
+                    continue  # a crate of this workspace
+                out.append((real.group(1) if real else m.group(1), m.group(2) or (ver.group(1) if ver else ""), True))
+        for m in re.finditer(r"(?m)^\[(?:workspace\.|target\.[^\n]+?\.)?(?:dev-|build-)?dependencies\.([A-Za-z0-9_-]+)\]", text):
+            body = text[m.end():m.end() + 4000]  # the table of this one dependency, up to the next heading
+            end = re.search(r"(?m)^\[", body)
+            ver = re.search(r'(?m)^[ \t]*version[ \t]*=[ \t]*"([^"\n]+)"', body[:end.start()] if end else body)
+            out.append((m.group(1), ver.group(1) if ver else "", True))
+    return out
+
+
 def name_ok(eco: str, name: str) -> bool:
     """A sheet's package name ends up in paths and globs: only what a registry accepts, never a wildcard or a way up."""
     return len(name) <= 214 and ".." not in name and bool(NAME_OK.get(eco, NAME_ANY).match(name))
@@ -177,15 +295,70 @@ def shown(p: Path) -> str:
         return str(p)
 
 
+# A folder's own .git/config can make git start a program on a plain reading: a file watcher (core.fsmonitor), a
+# signature checker (log.showSignature with gpg.program), the download of the objects a partial copy lacks (some
+# transports run a command). None of it runs here: a folder that came from someone else is read, never obeyed.
+# The same two lines are in mario-sync.py. No transport is named "none": not one is allowed.
+GIT_CALM = ("--no-pager", "-c", "core.fsmonitor=false", "-c", "log.showSignature=false")
+GIT_ENV = {"GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "none"}
+
+
 def git(root: Path, *args):
     if not shutil.which("git"):
         return None
     try:
-        r = subprocess.run(["git", "-C", str(root), "-c", "core.quotepath=off", *args], capture_output=True, text=True,
-                           timeout=GIT_TIMEOUT, errors="replace", env={**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"})
+        r = subprocess.run(["git", "-C", str(root), *GIT_CALM, "-c", "core.quotepath=off", *args], capture_output=True, text=True,
+                           timeout=GIT_TIMEOUT, errors="replace", env={**os.environ, **GIT_ENV})
     except (OSError, subprocess.SubprocessError):
         return None
     return r.stdout if r.returncode == 0 else None
+
+
+def hand_made(admin: Path) -> bool:
+    """True when a repository folder is not laid out as git lays its own: a `commondir` (its history is kept in
+    another repository, as a worktree's is) or a link in place of one of its parts."""
+    return os.path.lexists(admin / "commondir") or any((admin / n).is_symlink() for n in ("HEAD", "objects", "refs", "packed-refs", "config"))
+
+
+def borrowed_git(root: Path):
+    """The `.git` git would follow for this folder when the repository it leads to may not be this folder's own, else
+    None. A folder that came from someone else (an archive: git itself never stores a `.git`) can point at another
+    repository of this computer, whose history would be read as this project's (review, 12/12/2026). Refused: a
+    `.git` that is a link; a `.git` file naming a repository outside the folder that does not name the folder back
+    (a real worktree and a real submodule are named back: they pass; a repository kept apart by
+    `git init --separate-git-dir` is not, git writes nothing there: the human sets GIT_DIR); a repository inside the
+    folder with a `commondir` or a link in place of one of its parts. Not seen: a repository made by hand that
+    borrows objects one by one (`objects/info/alternates`), which needs the ids of the commits it borrows."""
+    if os.environ.get("GIT_DIR"):
+        return None  # the human's own setting, not the folder's
+    for d in (root, *root.parents):
+        dot = d / ".git"
+        if dot.is_symlink():
+            return dot
+        if dot.is_dir():
+            return dot if hand_made(dot) else None
+        if dot.is_file():
+            try:
+                if dot.stat().st_size > 4096:
+                    return dot
+                admin = Path(dot.read_text("utf-8", "replace").split("gitdir:", 1)[1].strip())
+                admin, top = (admin if admin.is_absolute() else d / admin).resolve(), d.resolve()
+                if top in admin.parents:  # kept in the folder itself: its own repository, when git laid it out
+                    return dot if hand_made(admin) else None
+                back = admin / "gitdir"  # a worktree: its repository keeps the path of this very file
+                if back.is_file() and back.stat().st_size <= 4096:
+                    named = Path(back.read_text("utf-8", "replace").strip())
+                    if (named if named.is_absolute() else admin / named).resolve() == dot.resolve():
+                        return None
+                config = admin / "config"  # a submodule: its repository keeps the path of this folder
+                if config.is_file() and config.stat().st_size <= 65536:
+                    m = re.search(r"(?m)^[ \t]*worktree[ \t]*=[ \t]*(\S[^\n]*?)[ \t]*$", config.read_text("utf-8", "replace"))
+                    if m and (admin / m.group(1).strip('"')).resolve() == top:
+                        return None
+            except (OSError, ValueError, IndexError):
+                pass
+            return dot
+    return None
 
 
 class Check:
@@ -209,6 +382,7 @@ class Check:
         self.blind = [f"package of the sheet refused (unsafe name or version): {n}" for n in refused]
         self.named = False  # the project names one of the packages somewhere, at any version
         self.lock_files, self.gaps, self.commits = [], [], 0
+        self.have, self.pinned = {}, set()  # the versions today's lock files give; the requirements files pinned line by line
 
     def hit(self, level: str, where: str, what: str):
         self.found.append({"niveau": level, "ou": where, "preuve": what})
@@ -254,6 +428,64 @@ class Check:
                 self.proof.append(f"{t.name} is at {', '.join(vs[:4])} in today's lock files")
         if not self.lock_files:
             self.proof.append("the project has no lock file")
+        self.have = have
+
+    def locked(self, f: Path, eco: str) -> bool:
+        """Does a lock file of this ecosystem sit beside this manifest, or above it in the project (a workspace)?"""
+        return any((LOCK_ECO.get(k.name) == eco or (eco == "pypi" and k in self.pinned)) and (k.parent == f.parent or k.parent in f.parents)
+                   for k in self.lock_files)
+
+    # 1b. what the project asks for, where no lock file says which version came
+    def manifests(self):
+        """A lock file records the version an install took; a manifest only asks ("^21.4"). With no lock file, an
+        install made during the window took whatever the manifest allowed, and nothing here remembers it. So a trapped
+        version asked for by name is a likely hit, and a project that has dependencies and no lock file is never
+        « not hit »: the package can also come through another one (review of 12/12/2026: a package.json asking for the
+        trapped version, with no lock file, was « not hit, this project never names it »)."""
+        ecos = {t.eco for t in self.targets}
+        if not ecos:
+            return
+        for f in self.lock_files:  # a requirements file where every line gives one version is a record, like a lock file
+            if manifest_eco(f) == "pypi":
+                rows = requirement_lines(self.inv.read(f))
+                if rows and all(n and one_version("pypi", v) for n, v in rows):
+                    self.pinned.add(f)
+        files = [f for f in self.inv.walk(self.root) if manifest_eco(f) in ecos and f not in self.pinned]
+        if len(files) > MAX_MANIFESTS:
+            self.blind.append(f"{len(files) - MAX_MANIFESTS} of the {len(files)} files that ask for packages were not read (too many)")
+        bare, read = {}, 0
+        for f in files[:MAX_MANIFESTS]:
+            eco, where = manifest_eco(f), rel(f, self.root)
+            text = self.inv.plain_text(f, self.inv.MAX_FILE)  # None: no plain file (a named pipe, a folder), or too big
+            rows = None if text is None else asked(eco, f.name, text, self.inv) if text.strip() else []
+            if rows is None:
+                self.blind.append(f"{where} could not be read: what it asks for is not known")
+                continue
+            read += 1
+            lock, said = self.locked(f, eco), False
+            for t in (t for t in self.targets if t.eco == eco):
+                given = self.have.get(t.key) or ()
+                for spec in dict.fromkeys(v for n, v, _ in rows if norm(eco, n).lower() == norm(eco, t.name).lower()):
+                    self.named = True
+                    one = one_version(eco, spec)
+                    if one:
+                        if one not in given and self.is_bad(t, one):  # in a lock file: judged there, with more proof
+                            self.hit("likely", where, f"{t.name} {one} is asked for by name here, and no lock file says which "
+                                     "version came: any install made since the window opened took it")
+                    elif not (lock and given):
+                        said = True
+                        self.blind.append(f"{where} asks for {t.name} {flat(spec, 60) or '(any version)'} and no lock file gives the "
+                                          "version that came: an install made during the window (here, on another machine, "
+                                          "in CI) took whatever this allows")
+            if not lock and not said and any(counts for _, _, counts in rows):
+                bare.setdefault(eco, []).append(where)
+        for eco, names in bare.items():
+            pk = ", ".join(t.name for t in self.targets if t.eco == eco)
+            self.blind.append(f"no lock file for {', '.join(names[:3])}" + (f" and {len(names) - 3} more" if len(names) > 3 else "")
+                              + f": {pk} can also come through another package, and nothing here says which versions an "
+                              "install took during the window (the install's own output of that time, or CI's, would)")
+        if read:
+            self.proof.append(f"{read} file(s) that ask for packages read (package.json, pyproject.toml...)")
 
     # 2. the lock files' git history during the window
     def history(self):
@@ -270,6 +502,13 @@ class Check:
                 return (eco is None or eco in ecos) and f.stat().st_mtime >= (self.since - timedelta(minutes=5)).timestamp()
             except OSError:
                 return True
+        odd = borrowed_git(self.root)
+        if odd is not None:
+            self.gaps = [rel(f, self.root) for f in self.lock_files if gap(f)]
+            self.blind.append(f"git history: not read. {shown(odd)} is not a repository git made for this folder (a link, a "
+                              "borrowed history, or a repository that does not name this folder back): its history may be "
+                              "another project's. A layout of the human's own: they run this with GIT_DIR set")
+            return
         if git(self.root, "rev-parse", "--is-inside-work-tree") is None:
             self.gaps = [rel(f, self.root) for f in self.lock_files if gap(f)]
             self.not_checked.append("git history: this folder is no git repository (or git is missing)")
@@ -294,8 +533,8 @@ class Check:
                     pairs.append((base, p))
         # from the window's start to today, oldest first: a version installed inside the window is often committed
         # after it closed, and a trapped version in a lock file at any later time is a proof
-        log = git(self.root, "log", "--all", "--reverse", "--no-renames", f"--since={self.since.isoformat()}",
-                  "--format=@%H", "--name-only", "--diff-filter=AM", "--", *specs)
+        log = git(self.root, "log", "--all", "--reverse", "--no-renames", "--no-ext-diff", "--no-textconv",
+                  f"--since={self.since.isoformat()}", "--format=@%H", "--name-only", "--diff-filter=AM", "--", *specs)
         if log is None:
             self.blind.append("git history: git log failed or took too long")
             return
@@ -326,7 +565,7 @@ class Check:
                 d.mkdir()
                 (d / Path(p).name).write_text(text, "utf-8")
                 have = self.versions_in(d)
-                for m in re.finditer(r"(?m)^\s*([A-Za-z0-9][\w.-]*)\s*==\s*([0-9][\w.+!-]*)", text if p.endswith(".txt") else ""):
+                for m in re.finditer(r"(?m)^\s*([A-Za-z0-9][\w.-]*)\s*==\s*([0-9][\w.+!-]*)", self.inv.calm(text) if p.endswith(".txt") else ""):
                     have.setdefault(f"pypi:{norm('pypi', m.group(1))}", set()).add(m.group(2))
                 for t in self.targets:
                     for v in sorted(have.get(t.key) or []):
@@ -656,7 +895,7 @@ def run(root: Path, sheet: dict, inv=None) -> dict:
     """The whole check, as a dict. Never raises for a missing tool: what could not be read is listed in `non_verifie`."""
     root, inv = Path(root), inv or load_inv()
     c = Check(root, sheet, inv)
-    for step in (c.locks_now, c.history, c.installed, c.caches, c.docker, c.traces):
+    for step in (c.locks_now, c.manifests, c.history, c.installed, c.caches, c.docker, c.traces):
         try:
             step()
         except Exception as e:  # noqa: BLE001 - one reading that breaks must lower the verdict, not hide the others
@@ -674,7 +913,7 @@ def run(root: Path, sheet: dict, inv=None) -> dict:
     pk = ", ".join(t.name for t in c.targets + c.images) or (sheet.get("service") or {}).get("nom") or "?"
     if v == "not_affected":
         reason = (f"{pk}: no trapped version in the lock files, their git history ({day(c.since)[:10]} to {day(c.until)[:10]}), "
-                  "the installed packages or the caches" if c.named or c.commits else f"{pk}: this project never names it (lock files, history, installed packages, caches)")
+                  "the installed packages or the caches" if c.named or c.commits else f"{pk}: this project never names it (what it asks for, lock files, history, installed packages, caches)")
     elif v == "unknown":
         reason = (f"{pk}: cannot tell. " + ("Lock files with no git history, changed since the window opened: " + ", ".join(c.gaps[:3]) if c.gaps
                   else "; ".join(c.not_checked[:2]) or "a hacked vendor leaves no trace on a machine: open its variables page, see the keys below"))
@@ -701,7 +940,22 @@ def line(r: dict, lang: str = "en") -> str:
     return f"{WORDS.get(lang, WORDS['en'])[r['verdict']]} ({r['raison'][:160]})"
 
 
+def flat(v, n: int = 300) -> str:
+    """A text of a sheet on one bounded line: a line break in it can never open a heading or a fake instruction."""
+    return " ".join(str(v if v is not None else "").split())[:n]
+
+
 def text(r: dict, root: Path) -> str:
+    r = {**r, "titre": flat(r["titre"], 200), "raison": flat(r["raison"], 500),
+         "fenetre": {k: flat(v, 80) if v else v for k, v in r["fenetre"].items()},
+         "lu": [flat(x) for x in r["lu"]], "non_verifie": [flat(x) for x in r["non_verifie"]],
+         "a_verifier_a_la_main": [flat(x) for x in r["a_verifier_a_la_main"]],
+         "lieux": [{**x, "ou": flat(x["ou"]), "preuve": flat(x["preuve"])} for x in r["lieux"]],
+         "cles": {**r["cles"], "phrases": [flat(x) for x in r["cles"]["phrases"]],
+                  "a_changer": [{**x, "nom": flat(x["nom"], 120), "pourquoi": flat(x["pourquoi"]),
+                                 "trouve_dans": flat(x["trouve_dans"]) if x.get("trouve_dans") else x.get("trouve_dans"),
+                                 "ou_changer": flat(x["ou_changer"]) if x.get("ou_changer") else x.get("ou_changer")}
+                                for x in r["cles"]["a_changer"]]}}
     o = [f"# Was this project hit? {WORDS['en'][r['verdict']].upper()}", "",
          f"Sheet `{r['fiche']}`: {r['titre']}",
          f"Attack window: {r['fenetre']['debut'] or 'start unknown'} to {r['fenetre']['fin'] or 'end unknown'} ({r['fenetre']['origine']})",
@@ -718,8 +972,8 @@ def text(r: dict, root: Path) -> str:
         o += ["Keys to rotate (names only, no value was read):"]
         o += [f"- {x['nom']}" + (f" (in {x['trouve_dans']})" if x["trouve_dans"] else "") + f": {x['pourquoi']}"
               + (f". Where: {x['ou_changer']}" if x.get("ou_changer") else "") for x in k["a_changer"]] + [""]
-    if k["phrases"]:
-        o += [f"- {x}" for x in k["phrases"]] + [""]
+    if k["phrases"]:  # under their own heading: bare, they read as the end of the list above ("could NOT be checked")
+        o += ["About keys, also (nothing was opened):"] + [f"- {x}" for x in k["phrases"]] + [""]
     if r["a_verifier_a_la_main"]:
         o += ["To check by hand (a program cannot see it):"] + [f"- {x}" for x in r["a_verifier_a_la_main"]] + [""]
     if r["statut_a_envoyer"]:

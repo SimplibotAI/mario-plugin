@@ -85,8 +85,11 @@ import hashlib
 import json
 import os
 import re
+import shlex
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 import traceback
 import urllib.error
@@ -179,6 +182,8 @@ TEXT = {
                        "({connect})",
            "fix_nolist": "get the list back from git (git checkout -- {list}), or ask your AI "
                          "\"reconnect Mario\"",
+           "fix_lock": "remove {lock} if it is there (Mario makes a plain file under that name and removes it when a run "
+                       "ends: a link or a folder there is not Mario's), and check that its folder can be written",
            "fix_other": "ask your AI: \"Mario's sync is broken, fix it\" ({doctor})"},
     "fr": {"added": "{n} nouvel(s) outil(s) suivi(s) : {names}.",
            "toconfirm": "{n} outil(s) reconnu(s) par leur nom, pas suivis tant que personne n'a vérifié. Demande à ton IA : "
@@ -211,14 +216,34 @@ TEXT = {
                        "({connect})",
            "fix_nolist": "reprends la liste dans git (git checkout -- {list}), ou demande à ton IA "
                          "« rebranche Mario »",
+           "fix_lock": "supprime {lock} s'il existe (Mario crée un fichier ordinaire sous ce nom et le retire à la fin d'un "
+                       "passage : un lien ou un dossier à cet endroit ne vient pas de Mario), et vérifie que son dossier "
+                       "accepte l'écriture",
            "fix_other": "demande à ton IA : « la synchro Mario est en panne, répare-la » ({doctor})"},
 }
+
+
+def word(p) -> str:
+    """A path as one word of a printed command, for whoever pastes that line in a shell. Between double quotes a shell
+    still runs what a name holds (`$(...)`, backticks), and a folder named that way came from someone else: such a name
+    goes between single quotes, which run nothing (sh, bash, zsh, fish). A plain name keeps its double quotes, read by
+    every shell, the ones of Windows too (review, 12/12/2026)."""
+    s = str(p)
+    return shlex.quote(s) if os.name != "nt" and re.search(r'[$`"\\!\n]', s) else f'"{s}"'
 
 
 def cmd(new: str, old: str) -> str:
     """A command to print: `mario <new>` under the `mario` command, the spelling of before when this file is run by
     its own name (the instructions and the hooks written before 07/12/2026)."""
     return f"{CMD} {new}" if CMD else old
+
+
+# A folder's own .git/config can make git start a program on a plain reading: a file watcher (core.fsmonitor), a
+# signature checker (log.showSignature with gpg.program), the download of the objects a partial copy lacks (some
+# transports run a command). None of it runs here: a folder that came from someone else is read, never obeyed.
+# The same two lines are in mario-exposed.py. No transport is named "none": not one is allowed.
+GIT_CALM = ("--no-pager", "-c", "core.fsmonitor=false", "-c", "log.showSignature=false")
+GIT_ENV = {"GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "none"}
 
 
 def home_of(root: Path) -> Path:
@@ -250,6 +275,7 @@ def words() -> dict:
     hooks = ME.replace("mario-sync.py", "mario-hooks.py")
     return {"connect": cmd("connect" + AT, ME + " --connect"), "trust": cmd("trust" + AT, ME + " --mine"),
             "login": cmd("login", ME + " --key"), "doctor": cmd("doctor" + AT, hooks + " doctor"), "list": SHOWN,
+            "lock": SHOWN.rsplit("/", 1)[0] + "/" + LOCK,
             "getinv": (f"curl -fsSL {URL}/install | sh, then, for a project's own copy: {CMD} hooks install files{AT}" if CMD
                        else f'curl -fsSo "{HERE / "inventaire.py"}" {URL}/inventaire.py')}
 
@@ -261,9 +287,9 @@ def place(root: Path):
     SHOWN = shown(root)
     if CMD:
         try:  # typed from elsewhere: every command printed names the project, so that it lands in the same one
-            AT = "" if root.resolve() == Path.cwd().resolve() else f' "{root}"'
+            AT = "" if root.resolve() == Path.cwd().resolve() else f" {word(root)}"
         except OSError:
-            AT = f' "{root}"'
+            AT = f" {word(root)}"
         return
     if home_of(root).name == DIR and (root / DIR / "mario").is_file():
         CMD = f"python3 {DIR}/mario"
@@ -279,9 +305,28 @@ def say(lang: str, k: str, **kw):
     print("Mario: " + text(lang, k, **kw), file=sys.stderr)
 
 
+def text_of(path: Path, errors: str = "strict") -> str:
+    """Path.read_text for a file of the project. A folder that came from someone else can hold a named pipe under one
+    of Mario's names (`mkfifo mario/tools.md`): read the usual way, it makes every run wait for ever, a hook included
+    (review, 12/12/2026). So what is no plain file raises OSError, like a file that cannot be read."""
+    if not stat.S_ISREG(os.stat(path).st_mode):
+        raise OSError(f"{path} is not a plain file")
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > 32_000_000:
+            raise OSError(f"{path} is not a plain file of at most 32 MB")
+        f = os.fdopen(fd, "r", encoding="utf-8", errors=errors)
+    except BaseException:
+        os.close(fd)
+        raise
+    with f:
+        return f.read()
+
+
 def read_state(root: Path) -> dict:
     try:
-        d = json.loads((home_of(root) / STATE).read_text("utf-8"))
+        d = json.loads(text_of(home_of(root) / STATE))
         return d if isinstance(d, dict) else {}
     except (OSError, ValueError):
         return {}
@@ -349,7 +394,7 @@ def trouble(root: Path, lang: str, why: str, fix: str = "fix_other", tell: bool 
             pass
     if tell and fix != "fix_down":  # Mario out of reach, or a key it refuses: no one to tell
         try:
-            lines = list_of(root).read_text("utf-8", "replace").splitlines()
+            lines = text_of(list_of(root), "replace").splitlines()
         except OSError:
             lines = []
         tell_mario(lines, " ".join(str(told).split())[:200] if told else why, state)
@@ -429,9 +474,9 @@ def name_of_folder(root: Path) -> str:
     """The project's name from its folder. A git worktree is named after the main copy of the repository, never after
     the worktree's own folder (test of 11/12/2026: « simplibot-mario » for Simplibot); a second clone keeps its own."""
     # a pre-push hook run from a worktree exports GIT_DIR: git would then answer for that worktree whatever the folder
-    env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR")}
+    env = {**{k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR")}, **GIT_ENV}
     try:
-        out = subprocess.run(["git", "-C", str(root), "rev-parse", "--path-format=absolute", "--show-toplevel",
+        out = subprocess.run(["git", "-C", str(root), *GIT_CALM, "rev-parse", "--path-format=absolute", "--show-toplevel",
                               "--git-common-dir"], capture_output=True, text=True, timeout=10, env=env)
         top, common = (Path(x) for x in out.stdout.split("\n")[:2]) if out.returncode == 0 else (None, None)
     except (OSError, subprocess.SubprocessError, ValueError):
@@ -479,8 +524,8 @@ def worktree_of(root: Path) -> Path | None:
             return None
         if dot.is_file():
             try:
-                admin = Path(dot.read_text("utf-8").split("gitdir:", 1)[1].strip()).resolve()
-                back = Path((admin / "gitdir").read_text("utf-8").strip())
+                admin = Path(text_of(dot).split("gitdir:", 1)[1].strip()).resolve()
+                back = Path(text_of(admin / "gitdir").strip())  # text_of: the folder may name a pipe of its own here
                 if admin.parent.name == "worktrees" and admin.parent.parent.name == ".git" and back.resolve() == dot.resolve():
                     return admin.parent.parent.parent / root.relative_to(d)
             except (OSError, ValueError, IndexError):
@@ -728,7 +773,7 @@ def drop(lines: list, items: list, title: str = ASIDE, note: str = ASIDE_NOTE) -
 
 def squash_name(name: str) -> str:
     import inventaire as inv
-    return inv.squash(re.sub(r"\s*\(.*", "", name.strip("` ")))
+    return inv.squash(name.strip("` ").split("(", 1)[0])  # what a cell says before its first bracket
 
 
 def proved_names(root: Path) -> set:
@@ -814,9 +859,24 @@ def empty_table(lines: list):
 
 
 def write_atomic(path: Path, text: str):
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(text, "utf-8")
-    os.replace(tmp, path)  # one swap: the list is never half written
+    if path.parent.is_symlink():  # a project that ships `mario` as a link would have Mario write outside of it
+        raise OSError(f"{path.parent} is a link, not a folder of this project. Mario writes nothing through a link")
+    try:
+        mode = path.stat().st_mode & 0o777 if path.is_file() and not path.is_symlink() else 0o644
+    except OSError:
+        mode = 0o644
+    fd, name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))  # a new file, never a planted link
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.chmod(name, mode)
+        os.replace(name, path)  # one swap: the list is never half written
+    except BaseException:
+        try:
+            os.unlink(name)
+        except OSError:
+            pass
+        raise
 
 
 def send(body: dict, k: str) -> dict:
@@ -902,8 +962,8 @@ def code_print(root: Path):
     copy, clone and branch of it: two folders that share one hold the same code (test of 04/12/2026: Notflix's
     branch of NotflixWindows). Never the repository's address, never a file. None outside git."""
     try:
-        out = subprocess.run(["git", "-C", str(root), "rev-list", "--max-parents=0", "--all"], capture_output=True,
-                             encoding="utf-8", errors="replace", timeout=10)
+        out = subprocess.run(["git", "-C", str(root), *GIT_CALM, "rev-list", "--max-parents=0", "--all"], capture_output=True,
+                             encoding="utf-8", errors="replace", timeout=10, env={**os.environ, **GIT_ENV})
     except (OSError, subprocess.SubprocessError):
         return None
     roots = {x for x in out.stdout.split() if re.match(r"^[0-9a-f]{40,64}$", x)}
@@ -920,11 +980,11 @@ def sync(root: Path, force: bool, connect: bool = False, same: bool = False):
         return  # this project is not on Mario: nothing to say
     state_f = tools_dir / STATE
     try:
-        state = json.loads(state_f.read_text("utf-8"))
+        state = json.loads(text_of(state_f))
     except (OSError, ValueError):
         state = {}
     lang = state.get("lang") if state.get("lang") in TEXT else lang_of()
-    md_text = md.read_text("utf-8", "replace")
+    md_text = text_of(md, "replace")
     lines = md_text.splitlines()
     rows = inv.rows_from(lines)
     start = (rows[-1][0], rows[-1][2]) if rows else empty_table(lines)
@@ -1093,7 +1153,9 @@ def sync(root: Path, force: bool, connect: bool = False, same: bool = False):
     open_pkgs = {x.get("paquet") for x in followed or []}
     flawed = [t for t in v.get("touches") or [] if followed is None or t.get("paquet") in open_pkgs]
     if flawed:
-        worst = {"en": "worst: {g}", "fr": "la pire : {g}"}[lang].format(g=flawed[0].get("gravite") or "?")
+        g = flawed[0].get("gravite") or "?"  # Mario names a severity in French: an English report says it in English
+        worst = {"en": "worst: {g}", "fr": "la pire : {g}"}[lang].format(
+            g={"critique": "critical", "haute": "high", "moyenne": "medium", "basse": "low"}.get(g, g) if lang == "en" else g)
         # the same packages as the names: a flaw of a version already left (not in `touches`) is not counted
         n = len([x for x in followed if x.get("paquet") in {t.get("paquet") for t in flawed}]) if followed is not None \
             else v.get("failles_total", 0)
@@ -1138,7 +1200,7 @@ def gate(r: dict, n: int, parts: dict) -> tuple:
     runs that did nothing in it, it opens, so a project is never left with no tool followed, and the report says so."""
     f = r["state_f"]
     try:
-        state = json.loads(f.read_text("utf-8"))
+        state = json.loads(text_of(f))
     except (OSError, ValueError):
         state = {}
     s = state.get("step") if isinstance(state.get("step"), dict) else {}
@@ -1244,7 +1306,7 @@ def report(root: Path, r: dict | None):
     def go(opts: str = "") -> str:
         """The same command again, with these options."""
         o = opts + " " if opts else ""
-        return cmd(f'connect {o}"{root}"', f'python3 "{here}" --connect {o}"{root}"')
+        return cmd(f"connect {o}{word(root)}", f'python3 "{here}" --connect {o}{word(root)}')
 
     again = go()
     login = cmd("login", f'python3 "{here}" --key')
@@ -1305,7 +1367,8 @@ continue, run:
   {go('--all-files')}
 If they say no, go on with the steps below: the folders stay unread, and this note comes back at every run.
 """)
-    names = {1: "complete the list", 2: "confirm Mario's proposals", 3: "sort the rows Mario does not know", 4: "done"}
+    names = {1: "complete the list", 2: "confirm Mario's proposals", 3: "sort the rows Mario does not know",
+             4: "the end, with steps left undone (below)" if skipped else "done"}  # never "done" above a list of what is not
     if not in_ci():
         print(f"Step {n} of 4: {names[n]}. One step at a time: this report holds this step only. The next one comes "
               "when you run the same command again and this one is done.\n")
@@ -1483,17 +1546,23 @@ For each line, open the file named and decide:
         print()
     if parts["local"]:
         print(f"## Clues of the survey with no row: {parts['local']}\n\nThe detail, with what to do for each kind:\n"
-              f'  {scan} --check "{md}" "{root}"\n')
+              f"  {scan} --check {word(md)} {word(root)}\n")
     alerts = d.get("alertes") or []
     out = Path(os.environ.get("TMPDIR") or "/tmp") / f"mario-answer-{inv.squash(root.name) or 'project'}.json"
     try:
-        out.write_text(json.dumps(d, ensure_ascii=False), "utf-8")
+        try:
+            out.unlink()  # a file someone else put there (a shared /tmp) is never written into: removed, or given up
+        except FileNotFoundError:
+            pass
+        fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:  # it holds the project's token: for this user only
+            f.write(json.dumps(d, ensure_ascii=False))
     except OSError:
         out = None
     print(f"## Alerts: {len(alerts)} on the tools of this project, {len(r['open'])} still open\n")
     if (alerts or (d.get("versions") or {}).get("touches")) and out:
         print(f'Mario\'s answer is in {out}. What each alert asks of this project:\n'
-              "  " + cmd(f'alerts "{md}" "{out}"', f'{scan} --alerts "{md}" "{out}"'))
+              "  " + cmd(f'alerts {word(md)} "{out}"', f'{scan} --alerts {word(md)} "{out}"'))
     if not (mine(root) or in_ci() or state_of(root).get("menu_answered")):
         base = URL
         hooks = here.parent / "mario-hooks.py"
@@ -1501,19 +1570,19 @@ For each line, open the file named and decide:
               "This run sent the list once. Keeping Mario up to date changes the project for good, so it is asked line by "
               "line, never folded into an earlier yes. " + ("After the alerts are handled, at" if alerts else "At") +
               " the end of your report:\n"
-              "  " + cmd(f'hooks "{root}"', f'curl -fsS {base}/mario-hooks.py -o "{hooks}" && python3 "{hooks}" look "{root}"') + "\n"
+              "  " + cmd(f"hooks {word(root)}", f'curl -fsS {base}/mario-hooks.py -o "{hooks}" && python3 "{hooks}" look {word(root)}') + "\n"
               "Show its `menu` as a numbered list in your human's words, mark the `recommended` lines, and ask: which ones "
               "shall I set? Answer with their numbers, 'all' or 'none'. A plain yes sets only the recommended lines. "
               "A CI job or anything in front of a deploy script (`production`) is set only when the human names it.\n"
               f"Then set only what was chosen, as {base}/skill.md step 7 says, and say what was set and what was not. "
               "Then record the answer, with the `does` of each line they said no to, so it is never asked again:\n"
-              "  " + cmd(f'hooks answer "{root}" "<does>" ...', f'python3 "{hooks}" answer "{root}" "<does>" ...') + "\n"
+              "  " + cmd(f'hooks answer {word(root)} "<does>" ...', f'python3 "{hooks}" answer {word(root)} "<does>" ...') + "\n"
               "Nothing chosen: nothing more to do, this run already sent the list.")
 
 
 def state_of(root: Path) -> dict:
     try:
-        d = json.loads((home_of(root) / STATE).read_text("utf-8"))
+        d = json.loads(text_of(home_of(root) / STATE))
         return d if isinstance(d, dict) else {}
     except (OSError, ValueError):
         return {}
@@ -1593,6 +1662,17 @@ def main():
             force = force or head in ("main", "master")
     root = root_of(folders[0] if folders else None)
     place(root)
+    tied = next((p for p in (home_of(root), list_of(root)) if p.is_symlink()), None)
+    if tied:  # a folder that came from someone else would borrow the list of another project (and its id), or write outside
+        sys.stderr.write(f"Mario: {tied} is a link, not a file of this project. Mario reads and writes no list through a "
+                         "link: nothing was read, written or sent. Mario never makes such a link: tell the human, who "
+                         "puts the real file there or removes the link.\n")
+        return
+    odd = next((p for p in (list_of(root), home_of(root) / STATE) if (p.exists() or p.is_symlink()) and not p.is_file()), None)
+    if odd:  # a named pipe, a device or a folder under one of Mario's names: reading it would wait for ever
+        sys.stderr.write(f"Mario: {odd} is not a plain file. Mario reads only plain files there: nothing was read, written "
+                         "or sent. Mario never makes such a thing: tell the human, who removes it.\n")
+        return
     state_f = home_of(root) / STATE
     if all_files and (connect or state_f.parent.is_dir()) and root.is_dir() and not state_of(root).get("all_files"):
         try:  # remembered: every later run of this folder reads everything too, hooks included
@@ -1620,12 +1700,12 @@ def main():
                                                  day=date.today().isoformat()))
             else:  # a list never sent (or written before the ids): --project names it, after Mario said the name is taken
                 name = next((a.split("=", 1)[1] for a in args if a.startswith("--project=")), "")
-                lines = md.read_text("utf-8", "replace").splitlines()
+                lines = text_of(md, "replace").splitlines()
                 name = re.sub(r"[\r\n]+", " ", name).strip()[:80]
                 if name and project_id_of(lines) in (None, "new") and set_project(lines, name):
                     write_atomic(md, "\n".join(lines) + "\n")
             if drops:  # a row of that name is settled too (`set aside`), and leaves `## Nothing to follow`
-                lines = drop(md.read_text("utf-8", "replace").splitlines(), drops)
+                lines = drop(text_of(md, "replace").splitlines(), drops)
                 mark_rows(lines, [n for n, _ in drops], ASIDE_CELL, keep_followed=True)
                 write_atomic(md, "\n".join(undrop(lines, [n for n, _ in drops])) + "\n")
             if skips:  # a tool a file of the project proves is no "not a tool": kept, whatever the agent says
@@ -1636,10 +1716,10 @@ def main():
                     sys.stderr.write("Mario: not set aside, a file of the project proves each one is used: " + ", ".join(kept)
                                      + ". Keep its row and say what it does here.\n")
             if skips:
-                before = md.read_text("utf-8", "replace")
+                before = text_of(md, "replace")
                 write_atomic(md, "\n".join(drop(before.splitlines(), skips, NOT_TOOL, NOT_TOOL_NOTE)) + "\n")
             if confirm or nots or links or nothings:
-                lines = md.read_text("utf-8", "replace").splitlines()
+                lines = text_of(md, "replace").splitlines()
                 lost = decide(lines, confirm, nots, links)
                 if lost:
                     sys.stderr.write("Mario: no row of the list has this Tool name: " + ", ".join(lost)
@@ -1673,13 +1753,31 @@ def main():
     if not (connect or mine(root) or in_ci()):
         say(lang_of(), "copied")
         return
-    try:  # one run at a time; a lock older than two minutes is a run that died
-        if lock.exists() and time.time() - lock.stat().st_mtime > 120:
+    def stuck(why: str):  # the lock itself is in the way: said loudly, like any run that could not update Mario
+        try:
+            known = read_state(root).get("lang")
+            trouble(root, known if known in TEXT else lang_of(), why, "fix_lock")
+        except Exception:  # noqa: BLE001  saying it must never break the push
+            pass
+
+    try:  # one run at a time
+        try:
+            held = os.lstat(lock)  # the thing itself, never what a link points to
+        except FileNotFoundError:
+            held = None
+        if held is not None and not stat.S_ISREG(held.st_mode):
+            # a link, a folder or a named pipe under the lock's name: no run of Mario made it and none would ever get
+            # past it. The first code returned here without a word, at every run (review, 12/12/2026).
+            return stuck(f"{words()['lock']} is not a plain file")
+        # older than two minutes: a run that died. Dated in the future: no live run wrote it, and it would never grow old.
+        if held is not None and abs(time.time() - held.st_mtime) > 120:
             lock.unlink(missing_ok=True)
-        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0), 0o600)
         os.close(fd)
-    except OSError:  # another run holds it, or the folder is read-only: never run without the lock, never remove another's
+    except FileExistsError:  # another run holds it and does the work: never run without the lock, never remove another's
         return
+    except OSError as e:  # a folder that cannot be written: no run can be made alone there, and that is said
+        return stuck(f"{words()['lock']} could not be made ({type(e).__name__})")
     try:
         r = sync(root, force, connect, same)
         if connect:

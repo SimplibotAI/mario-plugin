@@ -40,7 +40,9 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 import sys
+import tempfile
 from collections import defaultdict
 from functools import cmp_to_key
 from pathlib import Path
@@ -66,6 +68,8 @@ NOISE_DOMAINS = re.compile(
     r"stackoverflow\.com|creativecommons\.org|opensource\.org|semver\.org|spdx\.org|"
     r"127\.0\.0\.1|0\.0\.0\.0|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|[\w.-]+\.(example|invalid|localhost|local|test)|"
     r"(my|your)[.-][\w.-]+|[\w.-]*(domain|example|yoursite|mysite|your-?app)\.(com|org|net|io|fr))$")
+HOST_MAX = 253  # characters of a real host name: a longer one is no host (and NOISE_DOMAINS would read it for hours)
+GRADLE_NAME = re.compile(r'\bname\s*=\s*"([\w.-]+)"')
 DOC_HOST = re.compile(r"^(docs?|developers?|dev|help|support|learn|wiki|blog|status|community|forum)\.")
 URL = re.compile(r"(?:https?|wss?)://(?:\$\{[^}]{1,40}\}\.|\{[^}]{1,40}\}\.|%s\.|<[^>]{1,40}>\.)?"  # https://${slug}.recruitee.com
                  r"([A-Za-z0-9][A-Za-z0-9.-]*\.[A-Za-z]{2,})(?::\d+)?")
@@ -153,7 +157,7 @@ lipo codesign notarytool altool agvtool plutil security simctl devicectl apksign
 CLI_CALL = [re.compile(r"""subprocess\.(?:run|call|check_output|check_call|Popen)\(\s*\[?\s*f?['"](?:/[\w./-]*/)?([\w.-]+)['"\s]"""),
             re.compile(r"""os\.system\(\s*[f]?['"](?:/[\w./-]*/)?([\w.-]+)"""),
             re.compile(r"""\b(?:execSync|exec|spawn|spawnSync|execFile|execFileSync|execa|\$)\(\s*[`'"](?:/[\w./-]*/)?([\w.-]+)"""),
-            re.compile(r"""^\s*\[?\s*["'](/(?:usr/|opt/)?(?:local/)?s?bin/[\w.-]+)["']\s*,""", re.M)]
+            re.compile(r"""^\s*(?:\[\s*)?["'](/(?:usr/|opt/)?(?:local/)?s?bin/[\w.-]+)["']\s*,""", re.M)]
 ENV_LINE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.]*)\s*=")
 PLATFORM_FILES = {
     "firebase.json": "Firebase (project config)", ".firebaserc": "Firebase (project ids)",
@@ -296,16 +300,43 @@ def _own(d: str, f: str) -> bool:
             and os.path.isfile(os.path.join(up, "tools.md")))
 
 
-def _tree(top: str, deferred):
-    """os.walk, in name order, minus SKIP_DIRS and Mario's own files. With a list, the data folders go into it instead
-    of being walked."""
+def _bound(root: str) -> str:
+    """How far a file that is a link may point: the project, or the repository it sits in (a package of a monorepo
+    links the .env of the repository's root). Never a repository that is the home folder or holds it (a home kept
+    under git): then the project alone."""
+    real = os.path.realpath(root)
+    home = os.path.realpath(os.path.expanduser("~"))
+    d = real
+    while True:
+        if os.path.exists(os.path.join(d, ".git")):
+            return real if d == home or home.startswith(d.rstrip(os.sep) + os.sep) else d
+        up = os.path.dirname(d)
+        if up == d:
+            return real
+        d = up
+
+
+def _outside(path: str, inside: str) -> bool:
+    """Is this file a link that leaves the project and its repository? A project that came from someone else can ship
+    a link to a file of this computer (a .env of the home folder, another project's settings): its names would go to
+    the account as if they were this project's. Such a file is not read."""
+    if not os.path.islink(path):
+        return False
+    real = os.path.realpath(path)
+    return real != inside and not real.startswith(inside.rstrip(os.sep) + os.sep)
+
+
+def _tree(top: str, deferred, root: str):
+    """os.walk, in name order, minus SKIP_DIRS, Mario's own files and the links that leave the project (os.walk
+    already enters no linked folder). With a list, the data folders go into it instead of being walked."""
+    inside = _bound(root)
     for d, dirs, files in os.walk(top):
         keep = sorted(x for x in dirs if x not in SKIP_DIRS and not x.endswith((".xcassets", ".lproj", ".framework", ".xcframework")))
         if deferred is not None:
             deferred += [os.path.join(d, x) for x in keep if DATA_DIRS.match(x)]
             keep = [x for x in keep if not DATA_DIRS.match(x)]
         dirs[:] = keep
-        yield d, sorted(f for f in files if not _own(d, f))
+        yield d, sorted(f for f in files if not _own(d, f) and not _outside(os.path.join(d, f), inside))
 
 
 def walk(root: Path):
@@ -314,7 +345,7 @@ def walk(root: Path):
     report can say which folders were not read and how to read them: never a silent cut."""
     cap, n, deferred = limit(), 0, []
     CUT.pop(str(root), None)
-    trees = [_tree(str(root), deferred)]
+    trees = [_tree(str(root), deferred, str(root))]
     left = {}
     while trees:
         for d, files in trees.pop(0):
@@ -327,7 +358,7 @@ def walk(root: Path):
                 n += counted(f)
                 yield Path(d) / f
         if not trees and deferred:  # the data folders, the deepest first: src/data/ is nearer the code than corpus/
-            trees = [_tree(x, None) for x in sorted(deferred, key=lambda x: (-x.count(os.sep), x))]
+            trees = [_tree(x, None, str(root)) for x in sorted(deferred, key=lambda x: (-x.count(os.sep), x))]
             deferred = []
     COUNTED[str(root)] = n
     if left:
@@ -343,14 +374,134 @@ SCRUB = re.compile(  # known key shapes, should a manifest or a config carry one
     r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})")
 
 
-def read(p: Path) -> str:
+def plain(p, limit: int = MAX_FILE):
+    """The bytes of a plain file of at most `limit` bytes, else None. A folder that came from someone else can hold a
+    named pipe or a device under a name Mario reads (`mkfifo package.json`): read the usual way, it makes every run
+    wait for ever (review, 12/12/2026). So what is no plain file is never opened, and the file is opened without
+    waiting in case it changed in between."""
     try:
-        if p.stat().st_size > MAX_FILE:
-            return ""
-        b = p.read_bytes()
+        if not stat.S_ISREG(os.stat(p).st_mode):
+            return None
+        fd = os.open(p, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
     except OSError:
-        return ""
-    return "" if b"\0" in b[:4096] else b.decode("utf-8", "replace")
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > limit:
+            return None
+        parts, left = [], limit + 1
+        while left > 0:
+            piece = os.read(fd, left)
+            if not piece:
+                break
+            parts.append(piece)
+            left -= len(piece)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    b = b"".join(parts)
+    return b if len(b) <= limit else None
+
+
+BLANK_RUN = re.compile(r"(?:\n[^\S\n]*){9,}\n")
+
+
+def calm(text: str) -> str:
+    """The text with at most 8 blank lines in a row. Many expressions here start a line with `^\\s*`: on a file made of
+    blank lines, each line reads all the lines after it, which is an hour for one megabyte (measured 12/12/2026). No
+    expression needs a long run of blank lines, so it is cut before any of them reads the text."""
+    return BLANK_RUN.sub("\n" * 9, text)
+
+
+def plain_text(p, limit: int):
+    """read_text("utf-8", "replace") of a plain file of at most `limit` bytes (None otherwise), long blank runs cut."""
+    b = plain(p, limit)
+    return None if b is None else calm(b.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n"))
+
+
+def link_before(before: str) -> bool:
+    """True when `before` (the start of a line, up to an address) ends inside a link shown to the user: `<a ... href="`
+    with no `>` in between. Said without an expression: `<a\\b[^>]*href\\s*=\\s*[{'"`]*$` reads the line again from
+    every `<a` it holds (review, 12/12/2026)."""
+    t = before.rstrip("{'\"`").rstrip()
+    if not t.endswith("="):
+        return False
+    t = t[:-1].rstrip()
+    if not t.endswith("href"):
+        return False
+    tag = t[t.rfind(">") + 1:]
+    m = re.search(r"<a\b", tag)
+    return bool(m) and m.end() <= len(tag) - 4
+
+
+def read(p: Path) -> str:
+    b = plain(p)
+    return "" if b is None or b"\0" in b[:4096] else calm(b.decode("utf-8", "replace"))
+
+
+LINKED = ("%s is a link, not a file of this project. Mario reads and writes no list through a link: nothing was read or "
+          "written. Mario never makes such a link: tell the human, who puts the real file there or removes the link.")
+
+
+def list_text(md: Path) -> str:
+    """The text of the list, as read_text gives it. Never through a link (a folder that came from someone else would
+    borrow a file of this computer), never what is no plain file (see plain)."""
+    if md.is_symlink() or md.parent.is_symlink():
+        sys.exit(LINKED % md)
+    b = plain(md, 32_000_000)
+    if b is None:
+        sys.exit(f"Cannot read {md}: no plain file of this name (or one over 32 MB).")
+    return b.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def write_list(md: Path, text: str):
+    """The list, written whole or not at all (one swap), in a new file: never through a planted link."""
+    if md.is_symlink() or md.parent.is_symlink():
+        sys.exit(LINKED % md)
+    try:
+        mode = md.stat().st_mode & 0o777 if md.is_file() else 0o644
+    except OSError:
+        mode = 0o644
+    fd, name = tempfile.mkstemp(prefix=md.name + ".", suffix=".tmp", dir=str(md.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.chmod(name, mode)
+        os.replace(name, md)
+    except BaseException:
+        try:
+            os.unlink(name)
+        except OSError:
+            pass
+        raise
+
+
+def bracket_lists(text: str, names: str) -> list:
+    """What stands between the brackets of each `name = [ ... ]` whose name fits `names`. A list ends at a "]" that
+    closes its line: "uvicorn[standard]>=0.32" has brackets of its own. One pass over the text: the single expression
+    this replaces read the whole file again from each list that never closes (12 s for 16,000 of them)."""
+    out, pos = [], 0
+    start, end = re.compile(r"(?m)^(?:%s)\s*=\s*\[" % names), re.compile(r"(?m)\]\s*$")
+    while True:
+        m = start.search(text, pos)
+        e = end.search(text, m.end()) if m else None
+        if not e:  # no list, or one that never closes: then no later one closes either
+            return out
+        out.append(text[m.end():e.start()])
+        pos = e.end()
+
+
+def first_after(text: str, head, key):
+    """The first match of `key` after each match of `head`, in one pass (same reason as bracket_lists)."""
+    pos = 0
+    while True:
+        h = head.search(text, pos)
+        k = key.search(text, h.end()) if h else None
+        if not k:
+            return
+        yield k
+        pos = k.end()
 
 
 def rel(p: Path, root: Path) -> str:
@@ -394,13 +545,9 @@ def toml_lock_versions(folder: Path, root: Path, names=("uv.lock", "poetry.lock"
             f = folder / lock
             if f not in LOCKS:
                 LOCKS[f] = {}
-                try:
-                    if f.is_file() and f.stat().st_size < 16_000_000:
-                        for m in re.finditer(r'(?m)^\[\[package\]\]\s*\nname\s*=\s*"([^"]+)"\s*\nversion\s*=\s*"([^"]+)"',
-                                             f.read_text("utf-8", "replace")):
-                            LOCKS[f].setdefault(m.group(1).lower().replace("_", "-"), m.group(2))
-                except OSError:
-                    pass
+                for m in re.finditer(r'(?m)^\[\[package\]\]\s*\nname\s*=\s*"([^"]+)"\s*\nversion\s*=\s*"([^"]+)"',
+                                     plain_text(f, 16_000_000) or ""):
+                    LOCKS[f].setdefault(m.group(1).lower().replace("_", "-"), m.group(2))
             for k, v in LOCKS[f].items():
                 found.setdefault(k, v)
         if folder == root or root not in folder.parents:
@@ -508,11 +655,11 @@ def survey(root: Path) -> dict:
         elif name == "pyproject.toml" or name == "Pipfile":
             locked = toml_lock_versions(p.parent, root)
             # A list ends at a "]" that closes its line: "uvicorn[standard]>=0.32" has brackets of its own.
-            lists = re.findall(r"(?ms)^(?:dependencies|requires)\s*=\s*\[(.*?)\]\s*$", text)
+            lists = bracket_lists(text, "dependencies|requires")
             for sec in re.findall(r"(?ms)^\[(?:project\.optional-dependencies|dependency-groups|tool\.uv)\](.*?)(?=^\[|\Z)", text):
-                lists += re.findall(r"(?ms)^[\w.-]+\s*=\s*\[(.*?)\]\s*$", sec)
+                lists += bracket_lists(sec, r"[\w.-]+")
             for chunk in lists:
-                for m in re.finditer(r"""["']\s*([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?\s*([=<>!~^][^"';]*)?""", chunk):
+                for m in re.finditer(r"""["']\s*([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]"']*\])?\s*([=<>!~^][^"';]*)?""", chunk):
                     pkgs[r].append(("pypi", m.group(1), locked.get(m.group(1).lower().replace("_", "-")) or (m.group(2) or "").strip(), "prod"))
             tables = re.findall(r"(?ms)^\[(?:tool\.poetry\.(?:group\.[\w-]+\.)?(?:dev-)?dependencies|packages|dev-packages)\](.*?)(?=^\[|\Z)", text)
             for chunk in tables:
@@ -538,7 +685,7 @@ def survey(root: Path) -> dict:
                         own_names.add(m.group(1).lower())  # a crate of this workspace
                     n = real.group(1) if real else m.group(1)
                     pkgs[r].append(("cargo", n, lv(n, m.group(2) or (ver.group(1) if ver else "")), "prod"))
-            for m in re.finditer(r'(?ms)^\[package\]\s*$.*?^name\s*=\s*"([^"]+)"', text):
+            for m in first_after(text, re.compile(r"(?m)^\[package\]\s*$"), re.compile(r'(?m)^name\s*=\s*"([^"]+)"')):
                 own_names.add(m.group(1).lower())
             for m in re.finditer(r"(?m)^\[(?:workspace\.|target\.[^\n]+?\.)?(?:dev-|build-)?dependencies\.([A-Za-z0-9_-]+)\]", text):
                 pkgs[r].append(("cargo", m.group(1), lv(m.group(1), ""), "prod"))
@@ -558,7 +705,7 @@ def survey(root: Path) -> dict:
             for m in re.finditer(r"""^\s*pod\s+['"]([^'"]+)['"](?:\s*,\s*['"]([^'"]+)['"])?""", text, re.M):
                 pkgs[r].append(("cocoapods", m.group(1), m.group(2) or "", "prod"))
         elif name == "Podfile.lock":
-            for m in re.finditer(r"^  - ([A-Za-z0-9_+./-]+) \(([^)]+)\)", text, re.M):
+            for m in re.finditer(r"^  - ([A-Za-z0-9_+./-]+) \(([^)\n]+)\)", text, re.M):
                 pkgs[r].append(("cocoapods", m.group(1), m.group(2), "locked"))
         elif name == "Package.resolved":
             try:
@@ -594,12 +741,13 @@ def survey(root: Path) -> dict:
                     if line.lstrip().startswith("#"):  # a library commented out is no longer in the project
                         continue
                     g = re.search(r'module\s*=\s*"([\w.-]+:[\w.-]+)"', line) or re.search(r'=\s*"([\w.-]+:[\w.-]+)(?::([\w.+-]+))?"', line)
-                    ga = re.search(r'group\s*=\s*"([\w.-]+)".*?\bname\s*=\s*"([\w.-]+)"', line)
-                    if not (g or ga):
+                    ga = re.search(r'group\s*=\s*"([\w.-]+)"', line)  # group = "...", then name = "..." later on the line
+                    gn = ga and GRADLE_NAME.search(line, ga.end())
+                    if not (g or gn):
                         continue
                     ref, own = re.search(r'version\.ref\s*=\s*"([\w.-]+)"', line), re.search(r'\bversion\s*=\s*"([^"]+)"', line)
                     v = ver.get(ref.group(1), "") if ref else own.group(1) if own else (g.groups()[1:] or [""])[0] if g else ""
-                    pkgs[r].append(("maven", g.group(1) if g else f"{ga.group(1)}:{ga.group(2)}", v or "", "prod"))
+                    pkgs[r].append(("maven", g.group(1) if g else f"{ga.group(1)}:{gn.group(1)}", v or "", "prod"))
         elif ext == ".csproj":
             for m in re.finditer(r'<PackageReference\s+Include="([^"]+)"(?:\s+Version="([^"]+)")?', text):
                 pkgs[r].append(("nuget", m.group(1), m.group(2) or "", "prod"))
@@ -674,13 +822,13 @@ def survey(root: Path) -> dict:
                 env_ci[m.group(1)].add(r)
         # CI files and compose: variable names and images, never values
         if ext in (".yml", ".yaml") and ("workflows" in r or "compose" in name or name in (".gitlab-ci.yml", "codemagic.yaml", "bitrise.yml")):
-            for m in re.finditer(r"^\s*-?\s*uses:\s*['\"]?([A-Za-z0-9][\w./-]+)(?:@([\w.-]+))?", text, re.M):
+            for m in re.finditer(r"^\s*(?:-\s*)?uses:\s*['\"]?([A-Za-z0-9][\w./-]+)(?:@([\w.-]+))?", text, re.M):
                 actions.add(f"{m.group(1)}@{m.group(2) or ''}".rstrip("@"))
             for m in re.finditer(r"^\s*image:\s*['\"]?([^\s'\"]+)", text, re.M):
                 images.add(m.group(1))
             for m in re.finditer(r"(?:secrets|vars|env)\.([A-Z_][A-Z0-9_]+)", text):
                 env_ci[m.group(1)].add(r)
-            for m in re.finditer(r"^\s+-?\s*([A-Z][A-Z0-9_]{2,})\s*[:=]", text, re.M):
+            for m in re.finditer(r"^\s+(?:-\s*)?([A-Z][A-Z0-9_]{2,})\s*[:=]", text, re.M):
                 env_ci[m.group(1)].add(r)
         if name == "Dockerfile" or name.startswith("Dockerfile."):
             for m in re.finditer(r"^\s*FROM\s+(?:--platform=\S+\s+)?(\S+)(?:\s+AS\s+(\S+))?", text, re.M | re.I):
@@ -787,11 +935,11 @@ def survey(root: Path) -> dict:
             aside = bool((NOT_SIDE if ext in SCRIPT_EXT else NOT_CODE).search(r))
             for m in URL.finditer(text):
                 host = m.group(1).lower().rstrip(".")
-                if NOISE_DOMAINS.search(host) or host.endswith((".png", ".jpg", ".svg", ".internal")):
+                if len(host) > HOST_MAX or NOISE_DOMAINS.search(host) or host.endswith((".png", ".jpg", ".svg", ".internal")):
                     continue
                 before = text[text.rfind("\n", 0, m.start()) + 1:m.start()]
                 comment = bool(COMMENT_LINE.match(before) or re.search(r"(?:\s//|\s#|/\*|<!--)\s", before)
-                               or re.search(r"<a\b[^>]*href\s*=\s*[{'\"`]*$", before))  # a link shown to the user
+                               or link_before(before))  # a link shown to the user
                 if aside or comment or DOC_HOST.match(host):
                     docs_mentions[host].add(r)
                 else:
@@ -803,7 +951,7 @@ def survey(root: Path) -> dict:
         if ext in DOC_EXT:
             for m in URL.finditer(text):
                 host = m.group(1).lower().rstrip(".")
-                if not NOISE_DOMAINS.search(host):
+                if len(host) <= HOST_MAX and not NOISE_DOMAINS.search(host):
                     docs_mentions[host].add(r)
 
     for manifest in list(pkgs):  # the project's own packages are not outside tools
@@ -1141,10 +1289,7 @@ def uncovered(text: str, surveys: list):
 
 
 def check(md: Path, surveys: list):
-    try:
-        text = md.read_text("utf-8", "replace")
-    except OSError as e:
-        sys.exit(f"Cannot read {md}: {e}")
+    text = list_text(md)
     rows, left, grouped = uncovered(text, surveys)
     total = sum(len(d) for _, _, d in left) + len(grouped)
     out(f"# Mario check of `{md.name}`\n")
@@ -1182,10 +1327,7 @@ def cut(line: str) -> list:
 def table_of(md: Path):
     """The lines of the file and, for each row of each table that has the columns Tool and In Mario, its line number,
     its cells and the header of its table (a list split into several tables is read whole)."""
-    try:
-        lines = md.read_text("utf-8", "replace").splitlines()
-    except OSError as e:
-        sys.exit(f"Cannot read {md}: {e}")
+    lines = list_text(md).splitlines()
     rows = rows_from(lines)
     if not rows:
         sys.exit(f"{md}: no table with the columns Tool and In Mario")
@@ -1239,7 +1381,9 @@ def names_of(rows: list) -> list:
     return out_[:2000]
 
 
-EXACT = re.compile(r"v?\d+(?:\.\d+)+(?:[-+.][0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?")  # 7.30.4, 16.5.0-canary.3: not ^7.0 nor 7.x
+# 7.30.4, 16.5.0-canary.3: not ^7.0 nor 7.x. Written so that a text matches in one way only: the first form, where
+# numbers after a dot could belong to two groups, read a long "0.0.0..." for hours (same texts matched, 12/12/2026).
+EXACT = re.compile(r"v?\d+\.\d+(?:(?:\.\d+)*\+[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*|(?:[.-][0-9A-Za-z]+)*)")
 ECO_NAMES = {"gem": "rubygems"}  # the survey's name to Mario's, as mario-sync writes it
 
 
@@ -1255,11 +1399,8 @@ def lock_versions(root: Path) -> dict:
     for f in walk(root):
         if not is_lock(f.name) or root not in f.parents:
             continue
-        try:
-            if f.stat().st_size > 32_000_000:
-                continue
-            t = f.read_text("utf-8", "replace")
-        except OSError:
+        t = plain_text(f, 32_000_000)
+        if t is None:
             continue
         if f.name in ("package-lock.json", "npm-shrinkwrap.json"):
             try:
@@ -1451,9 +1592,7 @@ def refresh(md: Path, root: Path):
     lines, rows = table_of(md)
     done = refresh_versions(lines, rows, versions_of(root, [survey(root)]))
     if done:
-        tmp = md.with_name(md.name + ".tmp")
-        tmp.write_text("\n".join(lines) + "\n", "utf-8")
-        tmp.replace(md)
+        write_list(md, "\n".join(lines) + "\n")
     for name in done:
         print(f"- `{name}`")
 
@@ -1696,7 +1835,7 @@ def add_rows(md: Path, surveys: list):
     last = rows[-1][0]
     added = package_rows(rows, surveys)
     lines[last + 1:last + 1] = added
-    md.write_text("\n".join(lines) + "\n", "utf-8")
+    write_list(md, "\n".join(lines) + "\n")
     print(f"# Mario rows of `{md.name}`\n")
     if not added:
         print("Every package of the survey already has its row. Nothing written.")
@@ -1718,7 +1857,7 @@ def fill(md: Path, answer: Path):
         sys.exit(f"{answer} is not an answer of /api/v1/alertes: " + json.dumps(d, ensure_ascii=False)[:300])
     linked, several, maybe, missing = fill_cells(lines, rows, d)
     keep_project_id(lines, d)
-    md.write_text("\n".join(lines) + "\n", "utf-8")
+    write_list(md, "\n".join(lines) + "\n")
     report_fill(d, linked, several, maybe, missing)
 
 
