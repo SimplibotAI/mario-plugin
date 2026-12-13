@@ -102,8 +102,8 @@ ACCOUNT_TOOLS = [
           "page": {"type": "integer", "description": "Next page of sheets"}}, readOnlyHint=True),
     tool("mario_verdict", "Record a verdict",
          "Records what one project did about one alert, once checked in the project's code. `fixed` needs every step "
-         "in `steps_done`. `ignored` is the human's decision: `confirm: true` after their yes. `open` clears the "
-         "verdict and its ticks.",
+         "in `steps_done`. Hit, with the fix waiting for the human's yes: `in_progress` now, never left `open`. "
+         "`ignored` is the human's decision: `confirm: true` after their yes. `open` clears the verdict and its ticks.",
          {"id": text("Alert id"), "project": text("Project name or id"), "status": {"type": "string", "enum": list(STATUSES)},
           "reason": text("The proof, in a sentence or two"),
           "steps_done": texts("Steps done so far, any status (a human's step: once they say it is done): q1, g1..."),
