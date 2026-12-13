@@ -35,6 +35,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -313,16 +314,45 @@ def key() -> str:
         return ""
 
 
+INSTALL = f"curl -fsSL {SITE}/install | sh"
+
+
+def has_command() -> bool:
+    """Is the `mario` command on this computer? Mario's plugin brings this file without it, and `mario login`,
+    `mario hooks`, `mario trust` and `mario doctor` are the command's."""
+    places = [HERE.parent / "mario", HERE / "mario"]
+    try:
+        places.append(Path.home() / ".local" / "bin" / "mario")  # where the install puts it: an app started from the dock has no PATH
+    except (OSError, RuntimeError):
+        pass
+    return any(p.is_file() for p in places) or bool(shutil.which("mario"))
+
+
+def in_plugin() -> bool:
+    """Is this file the copy Mario's plugin brings, not the one of the installed command?"""
+    return (HERE.parent / ".claude-plugin" / "plugin.json").is_file()
+
+
+def install_first(human: bool = False) -> str:
+    """What comes before any `mario ...` typed in a terminal when the command is not there: one sentence, or nothing."""
+    if has_command():
+        return ""
+    return ("The `mario` command is not on this computer yet (Mario's plugin brings the tools without it). First "
+            + ("run" if human else "tell your human what it writes, then run") + f" `{INSTALL}`: plain Python files in "
+            "~/.local/share/mario/ and the launcher ~/.local/bin/mario, no root, nothing else (when it ends with a full "
+            "path, that path is typed in place of `mario`). Then: ")
+
+
 def no_key(human: bool = False) -> str:
     if not own_host():
         return (f"MARIO_URL ({URL}) is not Mario's own site, so the key saved by `mario login` is not sent there. "
                 + ("Set" if human else "Tell your human: set") + " MARIO_API_KEY next to MARIO_URL in this server's settings.")
     if human:
-        return ("Type `mario login` in this terminal: it asks for your key without showing it (the key is on your "
-                "dashboard, marioradar.com/tableau), then run `mario mcp --check` again.")
-    return ("No Mario key on this computer. Ask your human to type `mario login` in their own terminal (it asks for the "
-            "key without showing it; the key is on their dashboard, marioradar.com), then call this tool again. "
-            "Never ask for the key in the conversation.")
+        return (install_first(human=True) + "Type `mario login` in this terminal: it asks for your key without showing it "
+                "(the key is on your dashboard, marioradar.com/tableau), then run `mario mcp --check` again.")
+    return ("No Mario key on this computer. " + install_first() + "Ask your human to type `mario login` in their own "
+            "terminal (it asks for the key without showing it; the key is on their dashboard, marioradar.com), then call "
+            "this tool again. Never ask for the key in the conversation.")
 
 
 UNKNOWN_KEY = "Mario does not know this key"  # how Mario's server starts its refusal of a key (mcp_serveur._refus)
@@ -338,7 +368,8 @@ def bad_key(human: bool = False) -> str:
         fix = ("this server read it in the variable MARIO_API_KEY (its settings in the AI tool, or the shell's profile), "
                "which wins over `mario login`: put the right key there, or remove the variable and type `mario login`")
     else:
-        fix = "type `mario login` in a terminal and paste the right key there"
+        fix = (("" if has_command() else f"run `{INSTALL}` (the `mario` command is not on this computer), then ")
+               + "type `mario login` in a terminal and paste the right key there")
     if human:
         return (f"{UNKNOWN_KEY} (unknown, revoked or mistyped). The right one is on your dashboard ({SITE}): {fix}, then run "
                 "`mario mcp --check` again.")
@@ -403,8 +434,10 @@ def relay(name: str, args: dict) -> str:
     result = d.get("result")
     if not isinstance(result, dict):  # a refusal of the protocol itself: this file and the server no longer agree
         why = (d.get("error") or {}).get("message") if isinstance(d.get("error"), dict) else d.get("error") or d.get("erreur")
-        raise ToolError(f"Mario refused the call ({str(why or 'no reason given')[:200]}). The `mario` command may be out "
-                        f"of date: tell your human to run `curl -fsSL {SITE}/install | sh`.")
+        fix = ("Mario's plugin may be out of date: tell your human to run `claude plugin update mario@mario` in a terminal, "
+               "then restart the assistant." if in_plugin() else
+               f"The `mario` command may be out of date: tell your human to run `{INSTALL}`.")
+        raise ToolError(f"Mario refused the call ({str(why or 'no reason given')[:200]}). {fix}")
     shown = "\n".join(str(c.get("text") or "") for c in result.get("content") or [] if isinstance(c, dict) and c.get("type") == "text")
     if result.get("isError"):
         if shown.startswith(UNKNOWN_KEY):  # said again here: only this computer knows where the key comes from
@@ -588,7 +621,8 @@ def after_connect(shown: str) -> str:
     if re.search(r"\bmario search\b", shown):
         notes.append("`mario search`: the tool mario_find_service")
     if re.search(r"\bmario (hooks|login|trust|doctor)\b", shown):
-        notes.append("`mario hooks`, `mario login`, `mario trust` and `mario doctor` are typed in a terminal, as the report says")
+        notes.append("`mario hooks`, `mario login`, `mario trust` and `mario doctor` are typed in a terminal, as the report says"
+                     + ("" if has_command() else f"; the `mario` command is not on this computer yet: `{INSTALL}` first"))
     # the command closes its last step even with work left over: said first, where no hurried reader can miss it
     head = ("NOT complete: read `Left undone` below and say it to your human before you call this project connected.\n\n"
             if re.search(r"(?m)^## Left undone", shown) else "")
@@ -774,7 +808,7 @@ def check_up() -> int:
         print("     An AI tool started from the dock or the Start menu does not see this terminal's variables: give it the "
               "key in its settings for this server (\"env\"), or type `mario login` once (every tool then reads that file).")
     parts = [n for n in ("mario-sync.py", "mario-exposed.py", "inventaire.py") if not any((d / n).is_file() for d in (HERE, HERE / "lib"))]
-    print("Parts of the command: " + ("all here" if not parts else "missing " + ", ".join(parts) + f" (curl -fsSL {SITE}/install | sh)"))
+    print("Parts of the command: " + ("all here" if not parts else "missing " + ", ".join(parts) + f" ({INSTALL})"))
     if not key():
         return 1
     try:
