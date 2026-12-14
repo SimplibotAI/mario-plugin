@@ -12,6 +12,8 @@
   Mario warns you first. Your agent does the rest.</b>
 </p>
 
+<p align="center"><sub>Official release: December 14, 2026 · Last updated: December 14, 2026</sub></p>
+
 <p align="center">
   <a href="https://marioradar.com">marioradar.com</a> ·
   <a href="https://marioradar.com/comment-ca-marche">How it works</a> ·
