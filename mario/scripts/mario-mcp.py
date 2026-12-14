@@ -6,7 +6,7 @@
     mario mcp --check    says whether the key is found and whether Mario answers, then stops
 
 In short: MCP (Model Context Protocol) is the standard plug through which an AI assistant receives tools. This file
-plugs Mario Radar into it. The assistant gets eight tools, and nothing else:
+plugs Mario Radar into it. The assistant gets nine tools, and nothing else:
 
     mario_alerts          the account's open alerts: every project in a few lines, or one project's work sheets
     mario_verdict         what one project did about one alert, after checking
@@ -14,11 +14,12 @@ plugs Mario Radar into it. The assistant gets eight tools, and nothing else:
     mario_channels        where the alerts go (mail, Slack, Discord, Telegram, a webhook...)
     mario_set_channel     adds or changes one of them
     mario_remove_channel  removes one
+    mario_badge           the project's public README badge, off until turned on (after the human's yes)
     mario_connect         `mario connect` on a project folder of this computer, one step per call
     mario_exposed         `mario exposed`: was this project hit by a trapped package or a hacked vendor?
 
-The first six are answered by Mario's own server (POST https://marioradar.com/mcp; an AI tool can also connect to
-that address directly and gets the same six). The last two read this computer, so they exist only here.
+The first seven are answered by Mario's own server (POST https://marioradar.com/mcp; an AI tool can also connect to
+that address directly and gets the same seven). The last two read this computer, so they exist only here.
 
 What it never does: show or pass the Mario key to the AI (it reads MARIO_API_KEY, else the file `mario login` wrote,
 and sends it to Mario only); send that saved key anywhere but marioradar.com (another MARIO_URL needs MARIO_API_KEY
@@ -50,7 +51,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 SITE = "https://marioradar.com"
 URL = (os.environ.get("MARIO_URL") or SITE).rstrip("/")
-NAME, TITLE, VERSION = "marioradar", "Mario Radar", "1.0.2"
+NAME, TITLE, VERSION = "marioradar", "Mario Radar", "1.0.3"
 INFO = {"name": NAME, "title": TITLE, "version": VERSION, "websiteUrl": SITE}
 MODERN = ("2026-07-28",)  # stateless: every request says its version in _meta
 LEGACY = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")  # opened by `initialize`
@@ -134,6 +135,12 @@ ACCOUNT_TOOLS = [
          "second (`confirm: true`) comes after their yes.",
          {"id": text("Channel id, as mario_channels lists it"), "confirm": flag("true on the second call, after the human's yes")},
          ("id",), readOnlyHint=False, destructiveHint=True),
+    tool("mario_badge", "Public README badge",
+         "A project's public badge for its README (\"Mario Radar | checked 12 min ago\"), off until turned on. Never "
+         "shows a tool or an alert. No `on`: reads it. `on: true`, or a new `name` while it is on, needs `confirm: true` after the human's yes.",
+         {"project": text("Project name or id"), "on": flag("true: turn on, false: turn off"),
+          "language": {"type": "string", "enum": ["en", "fr"]}, "name": text("Name on the badge's page; empty for the project's"),
+          "confirm": flag("true after the human's yes, to turn it on or rename it")}, ("project",), readOnlyHint=False, destructiveHint=False),
 ]
 # Run on this computer, by the parts of the `mario` command next to this file
 LOCAL_TOOLS = [
@@ -818,7 +825,7 @@ def config():
     print("\nIf the file already has a \"mcpServers\" part, add only the \"" + NAME + "\" entry inside it: never two \"mcpServers\".")
     print("\nThe key is not in these settings: type `mario login` once in your terminal, the server reads the file it writes."
           f"\nNo local command at all: connect the AI tool to {SITE}/mcp with the header `Authorization: Bearer <your key>` "
-          "(six tools: mario_connect and mario_exposed need this computer).")
+          "(seven tools: mario_connect and mario_exposed need this computer).")
 
 
 def check_up() -> int:

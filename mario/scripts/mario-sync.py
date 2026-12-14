@@ -2,7 +2,7 @@
 """Mario sync: keeps the project's list (mario/tools.md) and the human's Mario account in step, with no AI.
 
 This file is a part of the `mario` command (https://marioradar.com/install): `mario connect`, `mario sync`,
-`mario login`, `mario trust` and `mario search` run it. It still answers under its own name, with the options of
+`mario login`, `mario trust`, `mario search` and `mario badge` run it. It still answers under its own name, with the options of
 before 07/12/2026 (on the right):
 
     mario connect [project]                          --connect   the one command: survey, list, send, check, report
@@ -28,6 +28,9 @@ then what the project's .gitignore and the ignore files of AI tools (.cursorigno
 When a folder looks like data, `mario connect` asks for that line first (step 0) and writes and sends nothing before;
 an empty `Skip folders:` line means: read every folder. Every report says what was left out.
     mario search "words"                             --search    10 sheets of Mario's catalogue, with their description
+    mario badge [project]                            --badge     the project's public README badge (14/12/2026): off until
+    mario badge --on | --off [project]                           turned on; --on only after the human's yes. Also
+    mario badge --lang fr | --name "Name" [project]              --lang (the badge's words) and --name (its page's title)
     mario login                                      --key       run by the human, in their own terminal: asks for the
                                                                  Mario key without showing it, saves it outside the project
     mario sync [project]                             (no option) sends when something changed
@@ -690,6 +693,82 @@ def search(q: str):
         print("- " + card(x))
     if not found:
         print("Nothing. Try one word of the tool's name (3 letters at least), or the name of its maker.")
+
+
+BADGE_OPTIONS = ("--on", "--off", "--lang", "--name")
+
+
+def badge(args: list):
+    """`mario badge`: reads or changes the project's public badge, the line of its README that says « Mario Radar |
+    checked 12 min ago » and links to a page of marioradar.com. Off until turned on; it never shows a tool or an alert.
+    The project is the one of the list's `Project id:` line. --on only after the human's yes (site/skill.md)."""
+    body, folders, i = {}, [], 0
+    while i < len(args):
+        a = args[i]
+        opt, eq, value = a.partition("=")
+        if a in ("--on", "--off"):
+            body["actif"] = a == "--on"
+        elif opt in ("--lang", "--name"):
+            if not eq:
+                i += 1
+                value = args[i] if i < len(args) else ""
+            if opt == "--lang":
+                if value not in ("en", "fr"):
+                    print('Mario: --lang wants "en" or "fr".')
+                    return
+                body["langue"] = value
+            else:
+                body["nom"] = value.strip() or None
+        elif a != "--badge" and not a.startswith("--"):
+            folders.append(a)
+        i += 1
+    k = key()
+    if not k:
+        print("Mario: no key. The human runs, in their own terminal: " + cmd("login", ME + " --key"))
+        return
+    root = root_of(folders[0] if folders else None)
+    md = list_of(root)
+    try:
+        ident = project_id_of(md.read_text("utf-8", "replace").splitlines())
+    except OSError:
+        ident = None
+    if not ident or ident == "new":
+        print("Mario: this project is not connected yet (no `Project id:` line in its list). Connect it first: "
+              + cmd("connect" + AT, ME + " --connect"))
+        return
+    body["projet_id"] = ident
+    req = urllib.request.Request(URL + "/api/v1/projets/badge", data=json.dumps(body).encode(), method="POST",
+                                 headers={"Authorization": f"Bearer {k}", "Content-Type": "application/json",
+                                          "User-Agent": "mario-sync/1"})
+    try:
+        with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+            d = json.loads(r.read().decode("utf-8", "replace"))
+    except urllib.error.HTTPError as e:
+        try:
+            why = json.loads(e.read().decode("utf-8", "replace")).get("error") or e.reason
+        except (OSError, ValueError, AttributeError):
+            why = e.reason
+        print(f"Mario: the badge could not be changed ({e.code}: {str(why)[:200]}).")
+        return
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        print(f"Mario: Mario could not be reached ({str(getattr(e, 'reason', e))[:80]}).")
+        return
+    b = d.get("badge")
+    name = (d.get("projet") or {}).get("nom") or "this project"
+    if not b:
+        print(f"# Public badge of {name}: off (never turned on)\n\nIt says in the README that Mario Radar watches the "
+              f"project, never a tool or an alert. Its public page would show the name \"{name}\": tell the human, who may "
+              "want another one (--name \"...\" with --on). Ask the human before turning it on: " + cmd("badge --on" + AT, ME + " --badge --on"))
+        return
+    if not b.get("actif"):
+        print(f"# Public badge of {name}: off\n\nIts image is grey (\"off\") and its page says it is no longer active. "
+              f"Turned on again (after the human's yes), it keeps its address and its page shows the name \"{b.get('nom')}\": "
+              + cmd("badge --on" + AT, ME + " --badge --on"))
+        return
+    print(f"# Public badge of {name}: on ({'French' if b.get('langue') == 'fr' else 'English'})\n\n"
+          f"Image: {b.get('image')}\nPage: {b.get('page')} (shows only the name \"{b.get('nom')}\")\n\n"
+          "For the README, after the human's yes (near the title, with the other badges):\n\n"
+          f"{b.get('markdown')}\n\nTo turn it off: " + cmd("badge --off" + AT, ME + " --badge --off"))
 
 
 def card(x: dict) -> str:
@@ -1677,6 +1756,9 @@ def main():
         return
     if "--key" in args:
         save_key()
+        return
+    if "--badge" in args:
+        badge(args)
         return
     for n, a in enumerate(args):
         if a == "--search" or a.startswith("--search="):

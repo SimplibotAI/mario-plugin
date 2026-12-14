@@ -23,6 +23,7 @@
 </p>
 
 <p align="center">
+  <a href="https://marioradar.com/radar/b-efea560f5cde"><img src="https://marioradar.com/radar/b-efea560f5cde.svg" alt="Mario Radar: this repository is watched by Mario Radar"></a>
   <a href="https://mcptry.com/servers/com.marioradar/mario-radar"><img src="https://mcptry.com/badge/com.marioradar/mario-radar" alt="mcptry: live status and score of the Mario Radar MCP server"></a>
   <a href="https://developer.mozilla.org/en-US/observatory/analyze?host=marioradar.com"><img src="https://img.shields.io/mozilla-observatory/grade/marioradar.com?label=Mozilla%20Observatory" alt="Mozilla Observatory: live security grade of marioradar.com"></a>
   <a href="https://isitagentready.com"><img src="https://img.shields.io/badge/Cloudflare%20Agent%20Readiness-level%204%20of%205-brightgreen" alt="Cloudflare Agent Readiness of marioradar.com: level 4 of 5, measured on December 14, 2026"></a>
@@ -75,7 +76,7 @@ watched without you thinking of it.
 | **Alerts when you start** | At the start of a session, your agent tells you the alerts still open on your project | hook `session` |
 | **New tool spotted** | When your agent edits a dependency file or installs a package, it is reminded to add the new tool to your list (local check, nothing sent) | hook `changed` |
 | **Sync before a deploy** | Before a deploy (or a push) started by your agent, the list is sent to Mario so the new tools are watched | hook `ship` |
-| **Mario's tools in Claude Code** | Your agent reads your alerts, records what it did about them and sets where they arrive, through eight short MCP tools. Your key never passes through the agent | MCP server `marioradar` |
+| **Mario's tools in Claude Code** | Your agent reads your alerts, records what it did about them, sets where they arrive and, after your yes, turns on the project's README badge, through nine short MCP tools. Your key never passes through the agent | MCP server `marioradar` |
 | **Fix the alerts** | Ask "Handle my Mario alerts": your agent checks each alert against your code, then fixes what needs it | the skill |
 | **Was I hit?** | `mario exposed <alert>` looks for proof that a trapped package or a hacked vendor reached this machine (lock files, git history, installed packages, caches), and names the keys to rotate. Read only: it never runs the project's code nor opens a secret | `mario/scripts/mario-exposed.py` |
 | **Pull request check** | A GitHub Action fails a pull request that adds or changes a package hit by an open Mario alert, or whose new version has a known flaw ([OSV.dev](https://osv.dev)). Booby-trapped packages always fail. One comment, kept up to date. New: not tried on GitHub yet | `action.yml`, `mario/scripts/mario-pr.py` |
