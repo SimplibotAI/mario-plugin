@@ -1,7 +1,7 @@
 {
   "name": "mario-opencode",
-  "version": "1.0.4",
-  "description": "Mario for OpenCode: open alerts at the start of a session, a reminder when a dependency changes, the list sent before a deploy",
+  "version": "1.0.5",
+  "description": "Mario Radar for OpenCode, built for agents: open alerts at the start of a session, a reminder when a dependency changes, the list sent before a deploy",
   "type": "module",
   "license": "MIT",
   "homepage": "https://marioradar.com",

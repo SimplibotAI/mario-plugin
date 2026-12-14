@@ -9,24 +9,25 @@
 
 <p align="center">
   <b>Your project runs on hundreds of services. Any of them can have a breach.<br>
-  Mario warns you first. Your agent does the rest.</b>
+  Mario warns you first. Your agent does the rest.<br>
+  Built for agents: nothing to follow, nothing to maintain.</b>
 </p>
 
 <p align="center"><sub>Official release: December 14, 2026 · Last updated: December 14, 2026</sub></p>
 
 <p align="center">
   <a href="https://marioradar.com">marioradar.com</a> ·
-  <a href="https://marioradar.com/comment-ca-marche">How it works</a> ·
+  <a href="https://marioradar.com/how-it-works">How it works</a> ·
   <a href="https://marioradar.com/docs">Docs</a> ·
-  <a href="https://marioradar.com/prix">Pricing</a>
+  <a href="https://marioradar.com/pricing">Pricing</a>
 </p>
 
 ---
 
 ## What Mario is
 
-Mario is a **security radar for projects built with AI**. When a tool or an online service your app depends on has a
-vulnerability or gets breached (a payment service, a database, a host, an npm package...), Mario warns you, or the AI
+Mario is a **security radar built for agents**. When a tool or an online service your app depends on has a
+vulnerability or gets breached (a payment service, a database, a host, an npm package...), Mario warns you, or the agent
 you code with, and says what to do: the key to rotate, the version to install.
 
 It starts **from your code**, not from a checklist you fill in by hand. One line connects a project.
@@ -36,7 +37,8 @@ It starts **from your code**, not from a checklist you fill in by hand. One line
 | You hear about the breach by chance, often too late | You are warned as soon as serious sources confirm it |
 | You search whether your project is affected | Mario already knows which of your projects use the tool, and where |
 | You decode a technical security advisory | A clear alert: what happened, how serious it is, what to do |
-| You fix it by hand | Your AI agent revokes the key, updates, redeploys |
+| You follow release notes, status pages and advisories | Mario reads them; your agent acts |
+| You fix it by hand | Your agent revokes the key, updates, redeploys |
 
 ## How it works
 
@@ -46,7 +48,7 @@ It starts **from your code**, not from a checklist you fill in by hand. One line
 3. **Mario watches** more than **33,000 sources** every hour (status pages, GitHub security advisories, vulnerability
    databases, official accounts, vendor blogs) for more than **14,000 services** (figures shown on marioradar.com,
    December 2026).
-4. **Seven AI agents** handle every piece of news: one reads the sources, one adds the signals (exploited or not, public
+4. **Seven agents** handle every piece of news: one reads the sources, one adds the signals (exploited or not, public
    proof), one rates the severity, one finds the affected projects, one writes the alert, one reviews it, one sends it.
 5. **You are warned** by email, or on Discord, Slack, Telegram and other channels your agent connects. Your agent can
    then apply the fix itself.
@@ -63,16 +65,16 @@ watched without you thinking of it.
 
 | Feature | What happens | Where it comes from |
 |---|---|---|
-| **Connect a project** | Ask your AI "Check my project with Mario". It lists the tools of your project, shows you the list and waits for your OK before sending anything | the skill (`mario/skills/mario/SKILL.md`) and `mario connect` |
-| **Alerts when you start** | At the start of a session, your AI tells you the alerts still open on your project | hook `session` |
-| **New tool spotted** | When your AI edits a dependency file or installs a package, it is reminded to add the new tool to your list (local check, nothing sent) | hook `changed` |
-| **Sync before a deploy** | Before a deploy (or a push) started by your AI, the list is sent to Mario so the new tools are watched | hook `ship` |
-| **Mario's tools in Claude Code** | Your AI reads your alerts, records what it did about them and sets where they arrive, through eight short MCP tools. Your key never passes through the AI | MCP server `marioradar` |
-| **Fix the alerts** | Ask "Handle my Mario alerts": your AI checks each alert against your code, then fixes what needs it | the skill |
+| **Connect a project** | Ask your agent "Check my project with Mario". It lists the tools of your project, shows you the list and waits for your OK before sending anything | the skill (`mario/skills/mario/SKILL.md`) and `mario connect` |
+| **Alerts when you start** | At the start of a session, your agent tells you the alerts still open on your project | hook `session` |
+| **New tool spotted** | When your agent edits a dependency file or installs a package, it is reminded to add the new tool to your list (local check, nothing sent) | hook `changed` |
+| **Sync before a deploy** | Before a deploy (or a push) started by your agent, the list is sent to Mario so the new tools are watched | hook `ship` |
+| **Mario's tools in Claude Code** | Your agent reads your alerts, records what it did about them and sets where they arrive, through eight short MCP tools. Your key never passes through the agent | MCP server `marioradar` |
+| **Fix the alerts** | Ask "Handle my Mario alerts": your agent checks each alert against your code, then fixes what needs it | the skill |
 | **Was I hit?** | `mario exposed <alert>` looks for proof that a trapped package or a hacked vendor reached this machine (lock files, git history, installed packages, caches), and names the keys to rotate. Read only: it never runs the project's code nor opens a secret | `mario/scripts/mario-exposed.py` |
 | **Pull request check** | A GitHub Action fails a pull request that adds or changes a package hit by an open Mario alert, or whose new version has a known flaw ([OSV.dev](https://osv.dev)). Booby-trapped packages always fail. One comment, kept up to date. New: not tried on GitHub yet | `action.yml`, `mario/scripts/mario-pr.py` |
 
-The hooks and scripts use no AI of their own, and none of them can block your work: if Mario does not answer, everything goes on.
+The hooks and scripts call no model of their own, and none of them can block your work: if Mario does not answer, everything goes on.
 
 ### What is in this repository
 
@@ -81,7 +83,7 @@ The hooks and scripts use no AI of their own, and none of them can block your wo
 | `.claude-plugin/marketplace.json` | Lets Claude Code install the plugin from this repository |
 | `mario/.claude-plugin/plugin.json`, `mario/.antigravity-plugin/plugin.json`, `mario/package.json` | The plugin's description for Claude Code, Antigravity and OpenCode |
 | `mario/hooks/hooks.json`, `mario/hooks.json` | The three moments the plugin acts (session start, after an edit, before a deploy) |
-| `mario/skills/mario/SKILL.md` | The skill: tells your AI how to use Mario. It reads the current procedure online at marioradar.com |
+| `mario/skills/mario/SKILL.md` | The skill: tells your agent how to use Mario. It reads the current procedure online at marioradar.com |
 | `mario/.mcp.json`, `mario/scripts/mario-mcp.py` | The MCP server the plugin starts in Claude Code (https://marioradar.com/docs#mcp-server) |
 | `mario/scripts/mario_hook.py` | The hooks for Claude Code and GitHub Copilot CLI |
 | `mario/scripts/mario_agy.py` | The same hooks, in the shape Antigravity expects |
@@ -99,7 +101,7 @@ It works with **Claude Code**, **OpenCode** (versions 1 and 2) and **Antigravity
 
 ## Before you start
 
-You need Python 3.9 or later (already on most Macs and Linux machines; not tested on Windows yet), and a Mario account. The first time, your AI
+You need Python 3.9 or later (already on most Macs and Linux machines; not tested on Windows yet), and a Mario account. The first time, your agent
 walks you through it.
 
 ## Install
@@ -136,7 +138,7 @@ copilot plugin marketplace add /path/to/mario-plugin
 copilot plugin install mario@mario
 ```
 
-Then ask your AI: **"Check my project with Mario"**. It lists the tools of your project, shows you the list, and asks for
+Then ask your agent: **"Check my project with Mario"**. It lists the tools of your project, shows you the list, and asks for
 your OK before it sends anything. Until you do this, the plugin stays silent.
 
 ## What happens next
@@ -145,11 +147,11 @@ You keep working as usual. The plugin acts at three moments, by itself:
 
 | When | What it does | Example |
 |---|---|---|
-| You start a session | Your AI tells you the alerts still open, once a day at most | "Mario: 1 open alert on Sentry" |
-| Your AI adds a tool | It is reminded to write that tool on your Mario list | You add Stripe, a Stripe line appears in the list |
-| Your AI deploys | The list is sent to Mario first, so the new tools are watched | Stripe is now watched |
+| You start a session | Your agent tells you the alerts still open, once a day at most | "Mario: 1 open alert on Sentry" |
+| Your agent adds a tool | It is reminded to write that tool on your Mario list | You add Stripe, a Stripe line appears in the list |
+| Your agent deploys | The list is sent to Mario first, so the new tools are watched | Stripe is now watched |
 
-To fix an alert, ask: **"Handle my Mario alerts"**. Your AI does not start fixing things unless you ask.
+To fix an alert, ask: **"Handle my Mario alerts"**. Your agent does not start fixing things unless you ask.
 
 ## Good to know
 
@@ -158,9 +160,9 @@ To fix an alert, ask: **"Handle my Mario alerts"**. Your AI does not start fixin
 - **Privacy**: it sends the names of tools, never a password, a key or the content of your code.
 - **It never blocks you**: if Mario does not answer, your work goes on.
 - **In Antigravity**, the list is sent right after the deploy command instead of just before, and the reminder about a
-  new tool reaches your AI at its next step. Antigravity gives a plugin no other way that cannot block your work.
-- **Cost**: about 130 tokens more per session (a token is a piece of a word, the unit AIs are billed in), and up to 250
-  more on the first session of a day with alerts. In a project that does not use Mario, your AI only reads the short
+  new tool reaches your agent at its next step. Antigravity gives a plugin no other way that cannot block your work.
+- **Cost**: about 130 tokens more per session (a token is a piece of a word, the unit models are billed in), and up to 250
+  more on the first session of a day with alerts. In a project that does not use Mario, your agent only reads the short
   description of the plugin's skill; nothing else runs.
 
 ## Remove it

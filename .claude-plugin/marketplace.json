@@ -1,7 +1,7 @@
 {
   "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
   "name": "mario",
-  "description": "Mario, the security watch for the tools your project depends on",
+  "description": "Mario Radar, breach alerts for the tools your project depends on, built for agents",
   "owner": {
     "name": "Simplibot",
     "url": "https://marioradar.com"

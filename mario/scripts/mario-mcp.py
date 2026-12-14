@@ -50,7 +50,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 SITE = "https://marioradar.com"
 URL = (os.environ.get("MARIO_URL") or SITE).rstrip("/")
-NAME, TITLE, VERSION = "marioradar", "Mario Radar", "1.0.1"
+NAME, TITLE, VERSION = "marioradar", "Mario Radar", "1.0.2"
 INFO = {"name": NAME, "title": TITLE, "version": VERSION, "websiteUrl": SITE}
 MODERN = ("2026-07-28",)  # stateless: every request says its version in _meta
 LEGACY = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")  # opened by `initialize`

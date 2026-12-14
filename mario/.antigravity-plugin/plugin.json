@@ -1,7 +1,7 @@
 {
   "name": "mario",
-  "version": "1.0.4",
-  "description": "Mario, the security watch for the tools your project depends on: connect a project, keep its list of tools up to date while you work, hear about open alerts when a session starts",
+  "version": "1.0.5",
+  "description": "Mario Radar, breach alerts for the tools your project depends on, built for agents: connect a project, keep its list of tools up to date while you work, hear about open alerts when a session starts",
   "author": {
     "name": "Simplibot",
     "url": "https://marioradar.com"
