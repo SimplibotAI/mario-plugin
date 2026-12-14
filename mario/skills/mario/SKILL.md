@@ -5,6 +5,8 @@ description: Mario, the security watch of the outside tools of a project (servic
 
 # Mario
 
+_Official release: December 14, 2026 · Last updated: December 14, 2026_
+
 Mario watches the outside tools a project depends on (online services, platforms, packages) and warns when one of
 them has a vulnerability, a breach or an outage, with the steps to take. Its procedure changes often, so the current
 one is online. **Read it whole first, then follow it exactly**, including its stops for the human's OK:
