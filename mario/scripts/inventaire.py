@@ -30,6 +30,13 @@ fixed ones, the steps to tick and what is still missing: run it again after each
 configuration and documents (data folders such as data/, corpus/ or assets/ are read last) and says which folders
 it did not read. Use it when your human said to read the rest: it is slower on a big project.
 
+What the survey leaves out on purpose (14/12/2026), and says in its report: the folders of the `Skip folders:` line of
+the list (`Skip folders: catalogue (one data sheet per tool, not code); tests/fixtures (fake projects)`), then what the
+project's ignore files leave out: .gitignore (every level, and .git/info/exclude) and the files that tell an AI tool what
+not to read (.cursorignore, .aiexclude, .aiignore, .geminiignore, .codeiumignore, .clineignore, .rooignore,
+.augmentignore). A local settings file that only git ignores (.env, .xcconfig, local.properties, the Firebase files) is
+still read, for its names only: it is the first clue of a service. What an AI tool is told not to read is never read.
+
 READ ONLY on the project. It installs nothing, runs nothing of the project, sends nothing over the network.
 It prints NAMES only (packages, versions, variable names, domains, files), never the value of a variable,
 a key or a password. Standard Python 3.9+ only, no package to install.
@@ -37,6 +44,7 @@ Source: https://marioradar.com/inventaire.py (MIT). Read it before running it if
 """
 from __future__ import annotations
 
+import fnmatch
 import json
 import os
 import re
@@ -288,6 +296,247 @@ def limit() -> int:
 
 MARIO_PARTS = {"inventaire.py", "mario-sync.py", "mario-hooks.py", "mario-pr.py", "mario-exposed.py"}
 
+# The ignore files the survey obeys (14/12/2026, Ilias: "an AI must be able to leave folders out"): git's, and the ones
+# that tell an AI tool what not to read. Not .dockerignore, .npmignore, .vercelignore and the like: they say what goes
+# into an image or a package, not what the project depends on (a test tool left out of the image is still a tool).
+GIT_IGNORE = (".gitignore",)
+AI_IGNORE = (".cursorignore", ".aiexclude", ".aiignore", ".geminiignore", ".codeiumignore", ".clineignore", ".rooignore",
+             ".augmentignore")
+IGNORE_FILES = GIT_IGNORE + AI_IGNORE
+LEFT = {}  # str(root) -> what the survey left out on purpose (Skip folders, ignore files): said in the report
+SKIP_LINE = re.compile(r"(?i)^\s*skip folders\s*:(.*)$")
+
+
+def _seg_rx(seg: str):
+    """One segment of an ignore pattern (between two `/`) as a compiled expression, through fnmatch: since Python 3.9
+    its expressions never search back, so a pattern made to stall (`*a*a*a*a*a*a*a*a`) stays fast; a nested `.*` of
+    our own took 18 s for one name (relecture, 14/12/2026). Git's `\\x` becomes `[x]`, its `[^...]` fnmatch's `[!...]`."""
+    seg = re.sub(r"\\(.)", lambda m: "[" + m.group(1) + "]", seg).replace("[^", "[!")
+    while "**" in seg:  # `**` inside a segment is one `*`
+        seg = seg.replace("**", "*")
+    return re.compile(fnmatch.translate(seg))
+
+
+def _path_match(segs: tuple, parts: list) -> bool:
+    """A pattern (segments, `**` for any number of folders) against a path cut at its `/`: one pass per segment over
+    the parts, never a search that can multiply. A last `**` takes one part at least, as in git (`a/**` is what is inside
+    `a`, not `a` itself)."""
+    cur = [True] + [False] * len(parts)
+    for n, seg in enumerate(segs):
+        nxt = [False] * (len(parts) + 1)
+        if seg == "**":
+            seen = False
+            last = n == len(segs) - 1
+            for j in range(len(parts) + 1):
+                if not last:
+                    seen = seen or cur[j]
+                nxt[j] = seen
+                if last:
+                    seen = seen or cur[j]
+        else:
+            for j in range(len(parts)):
+                if cur[j] and seg.match(parts[j]):
+                    nxt[j + 1] = True
+        cur = nxt
+    return cur[-1]
+
+
+def ignore_rules(folder: str, base: str, names, label: str = "") -> list:
+    """The rules of the ignore files `names` found in `folder`, for paths relative to `base`: (base, segments, negated,
+    folders only, file, key). A pattern is kept as segments (`_seg_rx`), matched one segment at a time (`_path_match`)."""
+    rules = []
+    for n in names:
+        t = plain_text(os.path.join(folder, n), 512_000)
+        for line in (t or "").splitlines()[:5000]:
+            line = line.rstrip()
+            if not line or line.startswith("#"):
+                continue
+            neg = line.startswith("!")
+            line = line[1:] if neg else line
+            only_dirs = line.endswith("/")
+            line = line.rstrip("/")
+            if not line or len(line) > 500:
+                continue
+            anchored = "/" in line
+            raw = [x for x in line.lstrip("/").split("/") if x]
+            raw = [x for k, x in enumerate(raw) if not (x == "**" and k and raw[k - 1] == "**")]  # `**/**` is one `**`
+            if not raw:
+                continue
+            try:
+                segs = [x if x == "**" else _seg_rx(x) for x in raw]
+            except re.error:
+                continue
+            plain = not re.search(r"[*?\[\\]", raw[0])
+            # what lets a path skip this rule at once: its first folder (an anchored rule), or its name (a plain name)
+            key = ("first", raw[0]) if anchored and plain else ("name", raw[0]) if len(raw) == 1 and plain else None
+            rules.append((base, tuple(segs if anchored else ["**"] + segs), neg, only_dirs, label or n, key))
+    return rules
+
+
+_INDEX = {}  # id(rules) -> (rules, by first folder, by name, the others): built once for each list of rules
+
+
+def _index(rules: list):
+    got = _INDEX.get(id(rules))
+    if got and got[0] is rules:
+        return got
+    first, name, other = defaultdict(list), defaultdict(list), []
+    for k, rule in enumerate(rules):
+        key = rule[5]
+        (first[(rule[0], key[1])] if key and key[0] == "first" else name[key[1]] if key else other).append(k)
+    _INDEX[id(rules)] = got = (rules, first, name, other)
+    return got
+
+
+def ignored_by(path: str, is_dir: bool, rules: list):
+    """The ignore file that leaves this path out, or None: the last rule that matches wins, as in git. Only the rules
+    that can match are tried (same first folder, same name, or a wildcard there), the last one first: a .gitignore of
+    5,000 lines stays fast."""
+    if not rules:
+        return None
+    _, first, name, other = _index(rules)
+    rel_of = {}  # the path seen from each base: a few bases, the folders from the repository's root down
+    for base in {r[0] for r in rules}:
+        r = os.path.relpath(path, base).replace(os.sep, "/")
+        if not (r.startswith("../") or r == ".."):
+            rel_of[base] = r.split("/")
+    tried = set(other)
+    for base, parts in rel_of.items():
+        tried.update(first.get((base, parts[0]), ()))
+    tried.update(name.get(os.path.basename(path), ()))
+    for k in sorted(tried, reverse=True):
+        base, segs, neg, only_dirs, label, _ = rules[k]
+        parts = rel_of.get(base)
+        if parts is None or (only_dirs and not is_dir):
+            continue
+        if (segs[1].match(parts[-1]) if len(segs) == 2 and segs[0] == "**" and segs[1] != "**"  # a name at any level
+                else _path_match(segs, parts)):
+            return None if neg else label
+    return None
+
+
+LOCK_FILES = {"package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb",
+              "poetry.lock", "uv.lock", "Pipfile.lock", "Cargo.lock", "Gemfile.lock", "Podfile.lock", "Package.resolved",
+              "go.sum", "composer.lock", "pubspec.lock", "mix.lock", "gradle.lockfile", "packages.lock.json"}
+
+
+def kept_anyway(f: str) -> bool:
+    """A file git is told to ignore that the survey still reads: the local settings kept out of git because they hold
+    secrets (read for their names only: on a project with no CI they are the first clue of a service), and the lock
+    files (some projects keep them out of git: they still give the versions installed on this machine, the ones a
+    flaw is checked against). Only git's rules allow this: a file an AI tool is told not to read is never read."""
+    return (f.startswith(".env") or f == ".dev.vars" or f.endswith(".xcconfig") or f == "local.properties"
+            or f in ("GoogleService-Info.plist", "google-services.json") or f in LOCK_FILES or bool(SECRET_FILE.search(f)))
+
+
+def list_file(root: Path):
+    """The project's list, where `mario connect` keeps it: mario/tools.md, or MarioTools/MarioDependence.md in a
+    project connected before 07/12/2026. None when there is none."""
+    for f in (root / "mario" / "tools.md", root / "MarioTools" / "MarioDependence.md"):
+        if f.is_file():
+            return f
+    return None
+
+
+def skip_folders(root: Path, text=None):
+    """The `Skip folders:` line of the list, above its table: None when the list has no such line (the question was
+    never answered), else [(folder, reason, problem)]. Items are separated by `;`, each `folder (reason)`; the folder
+    is relative to the project. An empty line (`Skip folders:`) means: read every folder. Problem: "" when the item
+    holds, else why it is not used (it leaves the project, it is the project itself, no such folder)."""
+    if text is None:
+        f = list_file(root)
+        text = plain_text(f, MAX_FILE) if f else None
+    if not text:
+        return None
+    for line in text.splitlines():
+        if line.startswith("|"):
+            break
+        m = SKIP_LINE.match(line)
+        if not m:
+            continue
+        found = []
+        for item in m.group(1).split(";"):
+            item = item.strip()
+            if not item or item.lower() in ("none", "nothing", "-"):
+                continue
+            n = re.match(r"^`?([^`()]+?)`?\s*(?:\((.*)\))?\s*$", item)
+            folder = (n.group(1) if n else item).strip().replace("\\", "/").strip("/")
+            reason = ((n.group(2) if n else "") or "").strip()
+            parts = folder.split("/")
+            if not folder or folder == "." or ":" in folder or any(x in ("", ".", "..") for x in parts):
+                problem = "not a folder inside the project"
+            elif not (root / folder).is_dir():
+                problem = "no such folder"
+            else:
+                problem = ""
+            found.append((folder, reason, problem))
+        return found
+    return None
+
+
+class Leave:
+    """What the survey leaves out on purpose while it walks: the folders of the `Skip folders:` line, then what the
+    ignore files of the project (and of the repository above it) leave out. Each one is counted for the report."""
+
+    def __init__(self, root: str):
+        self.root, self.real = root, os.path.realpath(root)
+        self.top = _bound(root)  # git reads the ignore files from the repository's root down: so does the survey
+        line = skip_folders(Path(root))
+        self.line = line
+        self.skip = {f: r for f, r, problem in (line or []) if not problem}
+        self.hit = set()  # the Skip folders items that matched a folder
+        self.ignored = defaultdict(list)  # ignore file -> paths it left out, relative to the project
+        self.rules = {}
+
+    def rules_of(self, real_d: str) -> list:
+        """The rules that hold in this folder: those of every folder from the repository's root down to it."""
+        if real_d in self.rules:
+            return self.rules[real_d]
+        up = os.path.dirname(real_d)
+        inside = real_d == self.top or real_d.startswith(self.top.rstrip(os.sep) + os.sep)
+        mine = []
+        if inside:
+            mine = ignore_rules(real_d, real_d, IGNORE_FILES)
+            if real_d == self.top:
+                mine = ignore_rules(os.path.join(real_d, ".git", "info"), real_d, ("exclude",), ".git/info/exclude") + mine
+        above = self.rules_of(up) if inside and real_d != self.top and up != real_d else []
+        self.rules[real_d] = above + mine
+        return self.rules[real_d]
+
+    def where(self, d: str):
+        r = os.path.relpath(d, self.root)
+        return ("" if r == "." else r.replace(os.sep, "/")), os.path.normpath(os.path.join(self.real, r))
+
+    def folder(self, d: str, x: str) -> bool:
+        r, real_d = self.where(d)
+        r = f"{r}/{x}" if r else x
+        if r in self.skip:
+            self.hit.add(r)
+            return True
+        label = ignored_by(os.path.join(real_d, x), True, self.rules_of(real_d))
+        if label:
+            self.ignored[label].append(r + "/")
+            return True
+        return False
+
+    def file(self, d: str, f: str) -> bool:
+        r, real_d = self.where(d)
+        label = ignored_by(os.path.join(real_d, f), False, self.rules_of(real_d))
+        if not label or (label in GIT_IGNORE + (".git/info/exclude",) and kept_anyway(f)):
+            return False
+        self.ignored[label].append(f"{r}/{f}" if r else f)
+        return True
+
+    def covers(self, r: str) -> bool:
+        """Is this path (relative to the project) inside a folder left out?"""
+        r = r.replace(os.sep, "/")
+        gone = list(self.hit) + [x.rstrip("/") for v in self.ignored.values() for x in v if x.endswith("/")]
+        return any(r == g or r.startswith(g + "/") for g in gone)
+
+    def summary(self) -> dict:
+        return {"line": self.line, "skipped": [(f, self.skip[f]) for f in sorted(self.hit)],
+                "ignored": {k: v for k, v in sorted(self.ignored.items())}}
+
 
 def _own(d: str, f: str) -> bool:
     """Is this one of Mario's own files (its list, its command, its three parts, its state) in the folder mario/ of a
@@ -326,17 +575,21 @@ def _outside(path: str, inside: str) -> bool:
     return real != inside and not real.startswith(inside.rstrip(os.sep) + os.sep)
 
 
-def _tree(top: str, deferred, root: str):
-    """os.walk, in name order, minus SKIP_DIRS, Mario's own files and the links that leave the project (os.walk
-    already enters no linked folder). With a list, the data folders go into it instead of being walked."""
+def _tree(top: str, deferred, root: str, leave=None):
+    """os.walk, in name order, minus SKIP_DIRS, Mario's own files, the links that leave the project (os.walk
+    already enters no linked folder) and what `leave` says to leave out (Skip folders, ignore files). With a list, the
+    data folders go into it instead of being walked."""
     inside = _bound(root)
     for d, dirs, files in os.walk(top):
         keep = sorted(x for x in dirs if x not in SKIP_DIRS and not x.endswith((".xcassets", ".lproj", ".framework", ".xcframework")))
+        if leave is not None:
+            keep = [x for x in keep if not leave.folder(d, x)]
         if deferred is not None:
             deferred += [os.path.join(d, x) for x in keep if DATA_DIRS.match(x)]
             keep = [x for x in keep if not DATA_DIRS.match(x)]
         dirs[:] = keep
-        yield d, sorted(f for f in files if not _own(d, f) and not _outside(os.path.join(d, f), inside))
+        yield d, sorted(f for f in files if not _own(d, f) and not _outside(os.path.join(d, f), inside)
+                        and not (leave is not None and leave.file(d, f)))
 
 
 def walk(root: Path):
@@ -345,7 +598,9 @@ def walk(root: Path):
     report can say which folders were not read and how to read them: never a silent cut."""
     cap, n, deferred = limit(), 0, []
     CUT.pop(str(root), None)
-    trees = [_tree(str(root), deferred, str(root))]
+    leave = Leave(str(root))
+    LEFT[str(root)] = leave
+    trees = [_tree(str(root), deferred, str(root), leave)]
     left = {}
     while trees:
         for d, files in trees.pop(0):
@@ -358,7 +613,7 @@ def walk(root: Path):
                 n += counted(f)
                 yield Path(d) / f
         if not trees and deferred:  # the data folders, the deepest first: src/data/ is nearer the code than corpus/
-            trees = [_tree(x, None, str(root)) for x in sorted(deferred, key=lambda x: (-x.count(os.sep), x))]
+            trees = [_tree(x, None, str(root), leave) for x in sorted(deferred, key=lambda x: (-x.count(os.sep), x))]
             deferred = []
     COUNTED[str(root)] = n
     if left:
@@ -586,7 +841,9 @@ def survey(root: Path) -> dict:
     platform = defaultdict(set)
     actions, images, apple, android, imports, schemes, secret_files = set(), set(), set(), set(), defaultdict(set), set(), set()
     expo_plugins, gradle_plugins = set(), set()
-    repos = sorted(rel(p.parent, root) or "." for p in root.rglob(".git") if not (set(p.parent.relative_to(root).parts) & SKIP_DIRS))
+    leave = LEFT.get(str(root))
+    repos = sorted(rel(p.parent, root) or "." for p in root.rglob(".git") if not (set(p.parent.relative_to(root).parts) & SKIP_DIRS)
+                   and not (leave and leave.covers(rel(p.parent, root))))
     docs_mentions = defaultdict(set)
     hints, clis = defaultdict(set), defaultdict(set)
     remote, models, system, vendors = defaultdict(set), defaultdict(set), defaultdict(set), defaultdict(set)
@@ -997,11 +1254,59 @@ def survey(root: Path) -> dict:
     to_read = sorted(set(to_read), key=lambda x: (x.count("/"), x))[:25]
     busy = [(len(v), k) for k, v in per_file_domains.items() if len(v) >= 6]
     lists = [f"{k} ({n} outside domains)" for n, k in sorted(busy, reverse=True)[:10]]
-    return dict(root=root, files=files, cut=CUT.get(str(root)), counted=COUNTED.get(str(root), 0), files_rel=[rel(f, root) for f in files], repos=repos, pkgs=pkgs, env_files=env_files, env_code=env_code, env_ci=env_ci,
+    return dict(root=root, files=files, cut=CUT.get(str(root)), left=leave.summary() if leave else None,
+                heavy=heavy_folders(domains), counted=COUNTED.get(str(root), 0), files_rel=[rel(f, root) for f in files], repos=repos, pkgs=pkgs, env_files=env_files, env_code=env_code, env_ci=env_ci,
                 domains=domains, platform=platform, actions=actions, images=images, expo_plugins=expo_plugins,
                 gradle_plugins=gradle_plugins, apple=apple, schemes=schemes, android=android, imports=imports,
                 docs_mentions=docs_mentions, hints=hints, clis=clis, secret_files=secret_files, remote=remote,
                 undeclared=undeclared, models=models, called=called, system=system, vendors=vendors, to_read=to_read, lists=lists)
+
+
+HEAVY_MIN = 200  # outside domains a single folder must give, and at least half of them all, to look like data
+
+
+def heavy_folders(domains: dict) -> list:
+    """The top folders that alone give most of the outside domains of the survey: [(folder, its domains, all)]. Such a
+    folder is most often data (a catalogue of services, saved pages, fixtures), not the code of the project: Mario's own
+    catalogue/ gave 9,727 rows of 9,814 (14/12/2026)."""
+    per = defaultdict(set)
+    for host, files in domains.items():
+        for f in files:
+            if "/" in f:
+                per[f.split("/", 1)[0]].add(host)
+    total = len(domains)
+    return [(k, len(v), total) for k, v in sorted(per.items(), key=lambda x: -len(x[1]))
+            if len(v) >= HEAVY_MIN and len(v) * 2 >= total]
+
+
+def heavy_note(heavy: list) -> str:
+    """The words for a folder that looks like data: what to write in the list to leave it out, or to keep it."""
+    where = ", ".join(f"{k}/ ({n:,} of the {t:,} outside domains)" for k, n, t in heavy)
+    return (f"ONE FOLDER LOOKS LIKE DATA: {where}. If it holds data (a catalogue, saved pages, fixtures, test benches) "
+            "rather than the code of the project, leave it out: write the line `Skip folders: <folder> (<reason>)` above "
+            "the table of the list (several folders: separated by `;`). If the project really calls these domains, "
+            "write an empty `Skip folders:` line instead. Then run again.")
+
+
+def left_note(left: dict) -> str:
+    """The words for what the survey left out on purpose, and for the Skip folders items it could not use."""
+    if not left:
+        return ""
+    lines = []
+    if left.get("skipped"):
+        lines.append("Left out by the Skip folders line of the list: " + ", ".join(
+            f"{f}/" + (f" ({r})" if r else " (no reason given: write one in the line, for your human)") for f, r in left["skipped"]) + ".")
+    for f, r, problem in left.get("line") or []:
+        if problem:
+            lines.append(f"Skip folders item not used, {problem}: `{f}`.")
+    ign = left.get("ignored") or {}
+    if ign:
+        parts = []
+        for k, v in ign.items():
+            ex = ", ".join(v[:3]) + (f" (+{len(v) - 3})" if len(v) > 3 else "")
+            parts.append(f"{k}: {len(v)} ({ex})")
+        lines.append("Left out by the project's ignore files: " + "; ".join(parts) + ".")
+    return "\n".join(lines)
 
 
 def cut_note(cut: dict) -> str:
@@ -1025,6 +1330,10 @@ def report(s: dict):
         f"(the survey reads {MAX_FILES:,} of those at most, unless --all-files)" if limit() else f"Files read: {len(files)}")
     if s.get("cut"):
         out(cut_note(s["cut"]))
+    if left_note(s.get("left")):
+        out(left_note(s["left"]))
+    if s.get("heavy") and (s.get("left") or {}).get("line") is None:
+        out(heavy_note(s["heavy"]))
     out(f"Git repositories: {', '.join(s['repos']) or 'none'}\n")
 
     out("## 1. Packages (direct dependencies, with the locked version when a lock file has it)\n")

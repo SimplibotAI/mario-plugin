@@ -21,6 +21,12 @@ before 07/12/2026 (on the right):
                                                                  project with that name: the same code elsewhere
     mario connect --all-files [project]                          after the human said "continue": the survey reads
                                                                  every file, past its limit of 60,000; slower
+
+Folders the survey leaves out (14/12/2026): the line `Skip folders: catalogue (data sheets, not code); tests/fixtures
+(fake projects)` of the list, above its table, written by the agent with a reason for each folder (the human sees it);
+then what the project's .gitignore and the ignore files of AI tools (.cursorignore, .aiexclude, .aiignore...) leave out.
+When a folder looks like data, `mario connect` asks for that line first (step 0) and writes and sends nothing before;
+an empty `Skip folders:` line means: read every folder. Every report says what was left out.
     mario search "words"                             --search    10 sheets of Mario's catalogue, with their description
     mario login                                      --key       run by the human, in their own terminal: asks for the
                                                                  Mario key without showing it, saves it outside the project
@@ -994,6 +1000,11 @@ def sync(root: Path, force: bool, connect: bool = False, same: bool = False):
     last, header = start
     surveys = [inv.survey(root)]
     own = {inv.squash(root.name), inv.squash(name_of_folder(root)), inv.squash(inv.project_of(lines, md))}
+    # 0. a list never sent, and a folder that looks like data: asked before any row is written or sent (14/12/2026),
+    # or its thousands of names land in the list and in the human's account. Answered by a `Skip folders:` line.
+    heavy = surveys[0].get("heavy") or []
+    if connect and heavy and project_id_of(lines) in (None, "new") and inv.skip_folders(root, md_text) is None:
+        return {"heavy": heavy, "md": md}
 
     # 1. the rows the project gained since the last run (packages, then domains), at the end of the table
     added = inv.package_rows(rows or [(last, [""] * len(header), header)], surveys)
@@ -1336,6 +1347,12 @@ Mario said: {r['why']}""")
         print(f"# Mario: this project is not in your human's account any more\n\nMario said: {r['why']}\n\n"
               f"In {r['md']}, replace the line `Project id: ...` with `Project id: new`, then run:\n  {again}")
         return
+    if r.get("heavy"):
+        print(f"# Mario: step 0, the folders to leave out\n\nNothing was written in the table or sent yet.\n\n"
+              f"{inv.heavy_note(r['heavy'])}\n\nThe line goes in {r['md']}, between `Last check:` and the table, for "
+              "example:\n\n  Skip folders: catalogue (one data sheet per service, not code); tests/fixtures (fake projects)\n\n"
+              "Tell your human in one sentence which folder you leave out and why: they see this line. Then run:\n  " + again)
+        return
     if r.get("empty"):
         print(f"# Mario: the survey found no package and no domain in {root}\n\nWrite the first rows of {r['md']} yourself "
               "(one row per outside tool: service, platform, software), then run again:\n  " + again)
@@ -1357,6 +1374,9 @@ Mario said: {r['why']}""")
               "on purpose (another platform, a fork), nothing to do.")
     print(f"Followed by Mario: {cov.get('services_suivis', 0)} services, from {cov.get('reconnus', 0)} rows of the list. "
           f"Rows Mario's catalogue does not know yet: {cov.get('non_suivis', 0)}.\n")
+    for left in [inv.left_note(x.get("left")) for x in r["surveys"]]:  # what was left out on purpose, at every step
+        if left:
+            print(left + "\n")
     for cut in [x["cut"] for x in r["surveys"] if x.get("cut")]:  # said at every step, until the human answered
         print(f"""## Not everything was read: tell your human now
 
