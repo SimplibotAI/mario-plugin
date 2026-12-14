@@ -118,7 +118,9 @@ def trust(folder: str):
 def run(script: Path, args: list, timeout: int) -> str:
     try:
         r = subprocess.run([sys.executable, str(script), *args], capture_output=True, encoding="utf-8", errors="replace",
-                           timeout=timeout, env={**os.environ, "PYTHONUTF8": "1"}, stdin=subprocess.DEVNULL)
+                           timeout=timeout, stdin=subprocess.DEVNULL,
+                           # the sync tries again after a restart of Mario, within this hook's time (14/12/2026)
+                           env={**os.environ, "PYTHONUTF8": "1", "MARIO_RETRY_BUDGET": str(max(0, timeout - 6))})
         return (r.stdout + r.stderr).strip()  # mario-sync speaks on stderr, so that a git push shows it
     except (OSError, subprocess.SubprocessError):
         return ""

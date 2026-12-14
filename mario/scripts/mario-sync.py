@@ -172,6 +172,7 @@ TEXT = {
                      "If it is yours: {trust} (an AI asks its human first).",
            "nokey": "no key (MARIO_API_KEY, or the file ~/.config/mario/key): nothing sent.",
            "down": "not reachable ({why}): nothing marked as sent, the next run sends again.",
+           "retry": "Mario is restarting ({why}), new try in {s} s.",
            "refused": "Mario refused the list ({why}): nothing marked as sent.",
            "broken": "skipped ({why}).",
            "trouble": "NOT updated: {why}",
@@ -206,6 +207,7 @@ TEXT = {
                      "S'il est à toi : {trust} (une IA demande d'abord à son humain).",
            "nokey": "pas de clé (MARIO_API_KEY, ou le fichier ~/.config/mario/key) : rien d'envoyé.",
            "down": "injoignable ({why}) : rien n'est marqué envoyé, le prochain passage renvoie.",
+           "retry": "Mario redémarre ({why}), nouvel essai dans {s} s.",
            "refused": "Mario a refusé la liste ({why}) : rien n'est marqué envoyé.",
            "broken": "passé ({why}).",
            "trouble": "PAS mis à jour : {why}",
@@ -885,13 +887,59 @@ def write_atomic(path: Path, text: str):
         raise
 
 
-def send(body: dict, k: str) -> dict:
+# A restart of Mario (a deploy) leaves the site down for under a minute: the proxy answers 502 or 503, or the
+# connection is refused, cut or left without answer (5 cuts on 14/12/2026, one sync lost). The send tries again.
+RETRY_WAITS = (5, 15, 30)
+# seconds the tries may take in all; a hook that gives the sync 20 s sets less (MARIO_RETRY_BUDGET), so it is never
+# killed in the middle of a wait
+try:
+    RETRY_BUDGET = float(os.environ.get("MARIO_RETRY_BUDGET") or 90)
+except ValueError:
+    RETRY_BUDGET = 90.0
+
+
+def timed_out(e: BaseException) -> bool:
+    why = getattr(e, "reason", None)
+    return isinstance(e, TimeoutError) or isinstance(why, TimeoutError) or "timed out" in str(why or e)
+
+
+def passing(e: BaseException, body: dict, tries: int) -> bool:
+    """A failure a restart of Mario explains, worth one more try. No answer in time is tried again once, and only for a
+    project Mario already knows: the list may have been recorded, and a first send must never create the project twice.
+    A long recheck (--connect, doctor) is not tried again on a timeout: its waiting time is counted by its caller."""
+    known = "projet_id" in body  # sending again cannot create anything
+    if isinstance(e, urllib.error.HTTPError):  # 502, 503: the proxy found no Mario; 504: Mario may have got it
+        return e.code in (502, 503) or (e.code == 504 and known)
+    if timed_out(e):
+        return tries == 0 and known and not body.get("reverifier")
+    why = getattr(e, "reason", e)
+    if isinstance(why, ConnectionRefusedError):  # nothing reached Mario
+        return True
+    return known and isinstance(e, OSError)  # cut or reset: the list may have been recorded
+
+
+def send(body: dict, k: str, lang: str = "en") -> dict:
     t = RECHECK_TIMEOUT if body.get("reverifier") else SEND_TIMEOUT
-    req = urllib.request.Request(URL + "/api/v1/alertes", data=json.dumps(body).encode(), method="POST",
-                                 headers={"Authorization": f"Bearer {k}", "Content-Type": "application/json",
-                                          "User-Agent": "mario-sync/1"})
-    with urllib.request.urlopen(req, timeout=t) as r:
-        return json.loads(r.read().decode("utf-8", "replace"))
+    data = json.dumps(body).encode()
+    t0 = time.monotonic()
+    for tries, wait in enumerate(RETRY_WAITS + (None,)):
+        if tries:  # a try after a wait never runs past the budget
+            t = min(t, max(5.0, RETRY_BUDGET - (time.monotonic() - t0)))
+        req = urllib.request.Request(URL + "/api/v1/alertes", data=data, method="POST",
+                                     headers={"Authorization": f"Bearer {k}", "Content-Type": "application/json",
+                                              "User-Agent": "mario-sync/1"})
+        try:
+            with urllib.request.urlopen(req, timeout=t) as r:
+                return json.loads(r.read().decode("utf-8", "replace"))
+        except OSError as e:  # HTTPError and URLError are OSErrors too
+            if wait is None or not passing(e, body, tries) or time.monotonic() - t0 + wait + 5 > RETRY_BUDGET:
+                raise
+            why = f"{e.code}" if isinstance(e, urllib.error.HTTPError) else str(getattr(e, "reason", e))[:60]
+            if isinstance(e, urllib.error.HTTPError):
+                e.close()
+            say(lang, "retry", why=why, s=wait)
+            time.sleep(wait)
+    raise AssertionError("unreachable")
 
 
 def exposed_of(root: Path, d: dict, open_: list, lang: str) -> dict:
@@ -1061,7 +1109,7 @@ def sync(root: Path, force: bool, connect: bool = False, same: bool = False):
     if depot:
         body["depot"] = depot
     try:
-        d = send(body, k)
+        d = send(body, k, lang)
     except urllib.error.HTTPError as e:
         try:
             err = json.loads(e.read().decode("utf-8", "replace"))

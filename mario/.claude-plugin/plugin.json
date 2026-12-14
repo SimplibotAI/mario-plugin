@@ -1,6 +1,6 @@
 {
   "name": "mario",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Mario, the security watch for the tools your project depends on: connect a project, keep its list of tools up to date while you work, hear about open alerts when a session starts, and use Mario's MCP tools",
   "author": {
     "name": "Simplibot",

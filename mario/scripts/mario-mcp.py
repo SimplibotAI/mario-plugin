@@ -386,6 +386,26 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 OPENER = urllib.request.build_opener(NoRedirect)
 
 
+def opened(req, reading: bool) -> bytes:
+    """The answer's body. A read (GET) is tried again after 3 s, then 10 s, when Mario restarts (a deploy leaves it down
+    for under a minute, 14/12/2026): the proxy's 502, 503 or 504, or a refused or cut connection. A change (POST) is
+    never sent twice: the model reads the state again, as the errors below tell it."""
+    for wait in ((3, 10) if reading else ()) + (None,):
+        try:
+            with OPENER.open(req, timeout=TIMEOUT) as r:
+                return r.read()
+        except urllib.error.HTTPError as e:
+            if wait is None or e.code not in (502, 503, 504):
+                raise
+            e.close()
+        except OSError as e:
+            why = getattr(e, "reason", None)
+            if wait is None or isinstance(e, TimeoutError) or isinstance(why, TimeoutError) or "timed out" in str(why or e):
+                raise
+        time.sleep(wait)
+    raise AssertionError("unreachable")
+
+
 def ask(path: str, body: dict | None = None, headers: dict | None = None) -> dict:
     """One call to Mario with the key. ToolError says what the model can do about a failure."""
     k = key()
@@ -396,8 +416,7 @@ def ask(path: str, body: dict | None = None, headers: dict | None = None) -> dic
                                  headers={"Authorization": f"Bearer {k}", "Content-Type": "application/json",
                                           "User-Agent": f"mario-mcp/{VERSION}", **(headers or {})})
     try:
-        with OPENER.open(req, timeout=TIMEOUT) as r:
-            raw = r.read()
+        raw = opened(req, body is None)
     except urllib.error.HTTPError as e:
         raw = e.read() if 400 <= e.code < 600 else b""
         if e.code == 401:
