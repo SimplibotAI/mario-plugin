@@ -24,6 +24,8 @@
 
 <p align="center">
   <a href="https://mcptry.com/servers/com.marioradar/mario-radar"><img src="https://mcptry.com/badge/com.marioradar/mario-radar" alt="mcptry: live status and score of the Mario Radar MCP server"></a>
+  <a href="https://developer.mozilla.org/en-US/observatory/analyze?host=marioradar.com"><img src="https://img.shields.io/mozilla-observatory/grade/marioradar.com?label=Mozilla%20Observatory" alt="Mozilla Observatory: live security grade of marioradar.com"></a>
+  <a href="https://isitagentready.com"><img src="https://img.shields.io/badge/Cloudflare%20Agent%20Readiness-level%204%20of%205-brightgreen" alt="Cloudflare Agent Readiness of marioradar.com: level 4 of 5, measured on December 14, 2026"></a>
 </p>
 
 ---
