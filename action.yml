@@ -1,8 +1,6 @@
-name: Mario check-pr
-description: >-
-  Fails a pull request that adds or changes a package touched by an open Mario alert, or whose new version has a
-  known flaw (OSV.dev). Booby-trapped packages (OSV MAL-...) always fail. One comment, kept up to date.
-author: Simplibot
+name: Mario Radar check-pr
+description: Fails a pull request that adds a compromised package or one with a known flaw. One comment, kept up to date.
+author: Mario Radar
 branding:
   icon: shield
   color: red
