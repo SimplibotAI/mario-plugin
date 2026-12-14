@@ -22,6 +22,10 @@
   <a href="https://marioradar.com/pricing">Pricing</a>
 </p>
 
+<p align="center">
+  <a href="https://mcptry.com/servers/com.marioradar/mario-radar"><img src="https://mcptry.com/badge/com.marioradar/mario-radar" alt="mcptry: live status and score of the Mario Radar MCP server"></a>
+</p>
+
 ---
 
 ## What Mario is
