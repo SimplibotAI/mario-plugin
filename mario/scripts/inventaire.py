@@ -494,12 +494,15 @@ class Leave:
             return self.rules[real_d]
         up = os.path.dirname(real_d)
         inside = real_d == self.top or real_d.startswith(self.top.rstrip(os.sep) + os.sep)
+        # A folder with its own .git is a repository of its own: git reads its ignore files from there down, never
+        # those of the repository around it (which often lists it only to keep it out of its own status).
+        nested = inside and real_d != self.top and os.path.exists(os.path.join(real_d, ".git"))
         mine = []
         if inside:
             mine = ignore_rules(real_d, real_d, IGNORE_FILES)
-            if real_d == self.top:
+            if real_d == self.top or nested:
                 mine = ignore_rules(os.path.join(real_d, ".git", "info"), real_d, ("exclude",), ".git/info/exclude") + mine
-        above = self.rules_of(up) if inside and real_d != self.top and up != real_d else []
+        above = self.rules_of(up) if inside and real_d != self.top and not nested and up != real_d else []
         self.rules[real_d] = above + mine
         return self.rules[real_d]
 
@@ -513,6 +516,8 @@ class Leave:
         if r in self.skip:
             self.hit.add(r)
             return True
+        if os.path.exists(os.path.join(real_d, x, ".git")):
+            return False  # a repository of its own (app/ with its own repo, listed in the .gitignore above): read it
         label = ignored_by(os.path.join(real_d, x), True, self.rules_of(real_d))
         if label:
             self.ignored[label].append(r + "/")
