@@ -50,7 +50,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 SITE = "https://marioradar.com"
 URL = (os.environ.get("MARIO_URL") or SITE).rstrip("/")
-NAME, TITLE, VERSION = "marioradar", "Mario Radar", "1.0.0"
+NAME, TITLE, VERSION = "marioradar", "Mario Radar", "1.0.1"
 INFO = {"name": NAME, "title": TITLE, "version": VERSION, "websiteUrl": SITE}
 MODERN = ("2026-07-28",)  # stateless: every request says its version in _meta
 LEGACY = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")  # opened by `initialize`
@@ -104,10 +104,11 @@ ACCOUNT_TOOLS = [
          "Records what one project did about one alert, once checked in the project's code. `fixed` needs every step "
          "in `steps_done`. Hit, with the fix waiting for the human's yes: `in_progress` now, never left `open`. "
          "`ignored` is the human's decision: `confirm: true` after their yes. `open` clears the verdict and its ticks.",
-         {"id": text("Alert id"), "project": text("Project name or id"), "status": {"type": "string", "enum": list(STATUSES)},
+         {"id": text("Alert id"), "project": text("Project name or id"), "status": {"type": "string", "enum": list(STATUSES),
+                     "description": "What the project did about the alert; open clears the verdict"},
           "reason": text("The proof, in a sentence or two"),
           "steps_done": texts("Steps done so far, any status (a human's step: once they say it is done): q1, g1..."),
-          "confirm": flag()}, ("id", "project", "status"), readOnlyHint=False, destructiveHint=False, idempotentHint=True),
+          "confirm": flag("true after the human's yes, for ignored")}, ("id", "project", "status"), readOnlyHint=False, destructiveHint=False, idempotentHint=True),
     tool("mario_find_service", "Search the catalogue",
          "Says whether Mario watches a service or a package (its catalogue): 10 results at most.",
          {"query": text("3 letters or more")}, ("query",), readOnlyHint=True),
@@ -120,16 +121,19 @@ ACCOUNT_TOOLS = [
          "channel or fewer alerts needs `confirm: true`: when the human's own message asked for exactly that, or after "
          "their yes. Cutting a channel, silencing every kind or a new address takes two calls, even when they asked "
          "for it: the first answers what to tell them, the second (`confirm: true`) comes after their yes.",
-         {"id": text(), "type": text("As mario_channels lists them"), "name": text(),
+         {"id": text("Channel id, as mario_channels lists it, or mail; none to add a channel"),
+          "type": text("As mario_channels lists them"), "name": text("Name shown for the channel"),
           "settings": {"type": "object", "description": "The type's fields, as mario_channels lists them"},
           "enabled": flag("false: cut, kept"), "sorting": {"type": "object", "description": "Kind of alert: now, daily or never"},
-          "projects": texts("Only these projects; [] for all"), "test": flag("Send a test message"), "confirm": flag()},
+          "projects": texts("Only these projects; [] for all"), "test": flag("Send a test message"),
+          "confirm": flag("true when the human asked for exactly that, or after their yes")},
          readOnlyHint=False, destructiveHint=False),
     tool("mario_remove_channel", "Remove a channel",
          "Removes an alert channel for good, its address forgotten (to stop one and keep it: mario_set_channel, "
          "`enabled: false`). Two calls, even when the human asked for it: the first answers what to tell them, the "
          "second (`confirm: true`) comes after their yes.",
-         {"id": text(), "confirm": flag()}, ("id",), readOnlyHint=False, destructiveHint=True),
+         {"id": text("Channel id, as mario_channels lists it"), "confirm": flag("true on the second call, after the human's yes")},
+         ("id",), readOnlyHint=False, destructiveHint=True),
 ]
 # Run on this computer, by the parts of the `mario` command next to this file
 LOCAL_TOOLS = [
