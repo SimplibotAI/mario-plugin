@@ -141,7 +141,8 @@ NOT_TOOL_NOTE = ("Names the survey saw that are no outside tool of this project 
                  "document, a tool nothing uses any more), each with its reason (`- Name: reason`). Kept in this file only.")
 # The kinds of clue the survey sees but cannot turn into a row alone: step 1 of --connect asks the agent for each one.
 YOURS = ("Imported packages with no row", "Code loaded from outside with no row", "Command-line tools with no row", "AI model names cited in no row", "Variable names that no row explains", "Vendor names of the docs and comments with no row",
-         "Products and runtimes the code shows, cited in no row", "CI steps, Docker images and config plugins with no row")
+         "Products and runtimes the code shows, cited in no row", "CI steps, Docker images and config plugins with no row",
+         "Rows that name a company, not its product", "Rows that do not say who hosts the tool")
 STUCK = 3  # runs on one step with nothing done: the step opens, and the report says what was left
 ECOSYSTEMS = {"gem": "rubygems"}  # the survey's name to the catalogue's
 NEW_LIST = """# Mario dependencies
@@ -151,8 +152,8 @@ Project id: new
 Folders: {folder}
 Last check: {day}
 
-| Tool | Type | What it does here | Clues | Version | In Mario |
-|---|---|---|---|---|---|
+| Tool | Type | What it does here | Clues | Version | Hosted by | In Mario |
+|---|---|---|---|---|---|---|
 """
 
 PROPOSED = re.compile(r"^([a-z0-9][a-z0-9-]*)\?$")
@@ -816,6 +817,7 @@ def row_versions(rows: list, versions: dict, exact) -> dict:
     out = dict(versions)
     for _, c, h in rows:
         v = c[h.index("version")].strip().strip("`").lstrip("=") if "version" in h else ""
+        v = v.replace("(this computer)", "").strip()  # read here by inventaire.py (machine_versions): the number alone is sent
         slug = cell_of(c, h)
         if (v and exact.fullmatch(v) and SLUG.match(slug) and slug not in out
                 and re.sub(r"[^a-z0-9]", "", name_of(c, h).lower()) not in seen and len(out) < 5000):
@@ -1138,8 +1140,10 @@ def sync(root: Path, force: bool, connect: bool = False, same: bool = False):
     added += inv.sure_rows(inv.rows_from(lines[:last + 1] + added), surveys, header)
     added += domain_rows(md_text + "\n" + "\n".join(added), rows, surveys, header, own)
     lines[last + 1:last + 1] = added
+    hosted = inv.add_hosted(lines)  # a list of before 15/12/2026 gains the column when one of its tools needs it
     rows = inv.rows_from(lines)  # again, the new rows included
-    inherited = inherit_nothing(lines, rows)  # a new row of a name judged "nothing to follow" already (another address of it)
+    hosted = len(inv.fill_hosted(lines, rows)) or int(hosted)
+    inherited = hosted + (inherit_nothing(lines, rows) or 0)  # a new row of a name judged "nothing to follow" already (another address of it)
     if not rows:  # an empty table and a survey that found no package and no domain: nothing to send yet
         return {"empty": True, "md": md} if connect else None
     empty = {i for i, c, h in rows if not c[h.index("in mario")].strip()}
@@ -1155,8 +1159,12 @@ def sync(root: Path, force: bool, connect: bool = False, same: bool = False):
     nothing = sorted(({" ".join(name_of(c, h).split())[:120] for _, c, h in rows if cell_of(c, h).lower() == NOTHING_CELL}
                       | {" ".join(x["nom"].split())[:120] for x in set_aside("\n".join(lines), NOTHING)}) - {""})[:2000]
     crowded: list = []  # packages the project has in more than 5 versions: sent by name only, so Mario does not count them as gone
+    own_versions = 0
+    if hasattr(inv, "machine_versions"):  # an older inventaire.py next to this file
+        # the tools only this computer runs (15/12/2026), before row_versions: what it writes is sent in this same run
+        own_versions = len(inv.machine_versions(rows, lines, surveys[0]))
     versions = row_versions(rows, inv.versions_of(root, surveys, crowded), inv.EXACT)  # the versions installed: a new version is a new call (06/12/2026)
-    inherited = (inherited or 0) + len(inv.refresh_versions(lines, rows, versions))  # and the Version cells follow an update by themselves
+    inherited = (inherited or 0) + own_versions + len(inv.refresh_versions(lines, rows, versions))  # and the Version cells follow an update by themselves
     names = inv.names_of(rows)  # the exact names Mario keeps per project, to sort its alerts
     more = hashlib.sha256(json.dumps([clues, aside, ask, none, nothing, names, versions], sort_keys=True).encode()).hexdigest()[:16]
     print_ = fingerprint(project, tools, more)
@@ -1266,6 +1274,7 @@ def sync(root: Path, force: bool, connect: bool = False, same: bool = False):
              and (not f.get("suivi") or (f.get("suivi") or {}).get("statut") in ("en_cours", "en_attente"))
              # a flaw with no fixed version named yet (a_surveiller): Mario watches for its fix, nothing for the agent
              and not (not f.get("suivi") and f.get("a_surveiller") and not f.get("attente_levee"))
+             and not inv.to_know(f)  # nothing to fix in the code: the human reads it on the dashboard
              # a package the list does not name: an alert only when a lock file of the project has it (tri_projets.py).
              # Not for a compromise: the trapped version may have come and gone, mario-exposed.py reads the history
              and (not f.get("a_chercher_dans_les_verrous") or f.get("exposition")
@@ -1555,8 +1564,9 @@ If they say no, go on with the steps below: the folders stay unread, and this no
                       "write one short sentence in the What it does here cell: step 2 shows it beside Mario's proposal.\n")
                 print("\n".join(f"- {x}" for x in blank[:60]) + (f"\n- ({len(blank) - 60} more)" if len(blank) > 60 else "") + "\n")
             if yours:
-              first = next((name.split(" (")[0].split("@")[0] for _, _, x in yours for name in sorted(x)), "name")
-              print(f"""For each line above, one of three:
+              first = next((name.split(" (")[0].split("@")[0] for t, _, x in yours if t not in (inv.VAGUE, inv.UNHOSTED)
+                            for name in sorted(x)), "name")
+              print(f"""For a row already in the table, do what its group says, in the table itself. For any other line above, one of three:
 - the project really depends on it: write its row in the table of {md} (Tool = the product's usual name, Type among
   service, platform, software, runtime, library, dev-tool, What it does here, Clues = the file or the name that proves
   it, Version when a file gives it). A model name goes in the Clues of its vendor's row (`Anthropic`, `OpenAI`);
@@ -1694,7 +1704,7 @@ For each line, open the file named and decide:
     if parts["local"]:
         print(f"## Clues of the survey with no row: {parts['local']}\n\nThe detail, with what to do for each kind:\n"
               f"  {scan} --check {word(md)} {word(root)}\n")
-    alerts = d.get("alertes") or []
+    alerts = [f for f in d.get("alertes") or [] if not (isinstance(f, dict) and inv.to_know(f))]
     out = Path(os.environ.get("TMPDIR") or "/tmp") / f"mario-answer-{inv.squash(root.name) or 'project'}.json"
     try:
         try:

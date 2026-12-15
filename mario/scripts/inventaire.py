@@ -37,7 +37,8 @@ not to read (.cursorignore, .aiexclude, .aiignore, .geminiignore, .codeiumignore
 .augmentignore). A local settings file that only git ignores (.env, .xcconfig, local.properties, the Firebase files) is
 still read, for its names only: it is the first clue of a service. What an AI tool is told not to read is never read.
 
-READ ONLY on the project. It installs nothing, runs nothing of the project, sends nothing over the network.
+READ ONLY on the project. It installs nothing, runs nothing of the project, sends nothing over the network. For a
+`dev-tool` row of a short closed list (ffmpeg, git, Xcode..., see MACHINE), it asks the tool of this computer its version.
 It prints NAMES only (packages, versions, variable names, domains, files), never the value of a variable,
 a key or a password. Standard Python 3.9+ only, no package to install.
 Source: https://marioradar.com/inventaire.py (MIT). Read it before running it if you like: it is short.
@@ -48,7 +49,9 @@ import fnmatch
 import json
 import os
 import re
+import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 from collections import defaultdict
@@ -1629,6 +1632,22 @@ def uncovered(text: str, surveys: list):
                 simple[pl] = {"Expo config plugin: its package or the service behind it"}
     left.append(("CI steps, Docker images and config plugins with no row", "one row each", simple))
 
+    vague, unhosted = {}, {}
+    for r in rows:
+        tool, kind = r["tool"].replace("`", "").strip(), r.get("type", "").strip("` ").lower()
+        if r.get("in mario", "").strip("` ").lower() in ("nothing to follow", "not a tool", "set aside") or kind not in HOSTED_TYPES:
+            continue
+        if squash(tool) in COMPANY_ONLY:
+            vague[tool] = {"for example " + COMPANY_ONLY[squash(tool)]}
+        if hosted_product(tool) and not r.get("hosted by", "").strip("` "):
+            unhosted[tool] = {"clues: " + (r.get("clues", "").replace("`", "")[:80] or "none")}
+    left.append((VAGUE, "this company sells several products, and an alert on one of them reaches every project that names only "
+                 "the company: open the files of its Clues and rename the row after the product really used, one row per "
+                 "product (the In Mario cell stays)", vague))
+    left.append((UNHOSTED, "this tool exists online at its maker's and as a copy people run on their own server, and an alert is "
+                 "rarely about both. Write `vendor` (the maker's servers), `me` (a server you or your team run) or "
+                 "`unknown` in the Hosted by cell: read the address in the settings, never guess", unhosted))
+
     grouped = [r["tool"] for r in rows if GROUPED.search(r["tool"])]
     return rows, left, grouped
 
@@ -1694,6 +1713,110 @@ def rows_from(lines: list) -> list:
     return rows
 
 
+# The rows "Hosted by" is for: a package or a build tool runs where the project runs, the question has no sense.
+HOSTED_TYPES = {"service", "platform", "software"}
+VAGUE = "Rows that name a company, not its product"
+UNHOSTED = "Rows that do not say who hosts the tool"
+# A row with one of these names says nothing of the product used: an alert on GitHub Actions then reaches a project that
+# only keeps its code on GitHub (measured 15/12/2026 on 23 lists). The example helps whoever renames the row.
+COMPANY_ONLY = {
+    **dict.fromkeys(("github", "githubcom", "githubusercontentcom"), "GitHub repositories, GitHub Actions, GitHub Releases, GitHub API"),
+    **dict.fromkeys(("cloudflare", "cloudflarecom"), "Cloudflare DNS, Cloudflare Pages, Cloudflare Workers, Cloudflare R2"),
+    "docker": "Docker Engine, Docker Desktop, Docker Hub",
+    **dict.fromkeys(("microsoft", "microsoftcom", "azure", "microsoftazure", "azurecom", "windowsnet", "azurewebsitesnet"),
+                    "Azure App Service, Azure Blob Storage, Microsoft Entra ID, Microsoft Graph"),
+    **dict.fromkeys(("aws", "amazon", "amazonwebservices", "amazonawscom", "amazoncom"), "Amazon SES, Amazon S3, AWS Lambda"),
+    **dict.fromkeys(("google", "googlecom", "googlecloud", "googlecloudplatform", "gcp", "googleapiscom"),
+                    "Google Cloud Run, Google Cloud Storage, Vertex AI"),
+    "firebase": "Firebase Authentication, Cloud Firestore, Firebase Cloud Messaging",
+}
+# Tools that exist in both forms, each with the addresses its maker's own cloud gives (never its documentation, its site
+# or its management API: api.supabase.com also answers people who only run the self-hosted copy).
+TWO_FORMS = {name: re.compile(rx) for name, rx in {
+    "sentry": r"(?:^|\.)sentry\.io$", "supabase": r"\.supabase\.(?:co|in)$", "n8n": r"\.n8n\.cloud$",
+    "posthog": r"(?:^|\.)(?:i|app|us|eu)\.posthog\.com$", "gitlab": r"^gitlab\.com$", "grafana": r"\.grafana\.net$",
+    "metabase": r"\.metabaseapp\.com$", "plausible": r"^plausible\.io$", "matomo": r"\.matomo\.cloud$",
+    "umami": r"^(?:cloud|api)\.umami\.is$", "langfuse": r"(?:^|\.)cloud\.langfuse\.com$", "mongodb": r"\.mongodb\.net$",
+    "elasticsearch": r"\.(?:elastic-cloud\.com|elastic\.cloud|found\.io)$", "qdrant": r"\.cloud\.qdrant\.io$",
+    "weaviate": r"\.weaviate\.(?:cloud|network)$", "appwrite": r"(?:^|\.)cloud\.appwrite\.io$",
+    "directus": r"\.directus\.app$", "strapi": r"\.strapiapp\.com$", "ghost": r"\.ghost\.io$",
+    "wordpress": r"\.wordpress\.com$", "mattermost": r"\.cloud\.mattermost\.com$", "temporal": r"\.tmprl\.cloud$",
+    "typesense": r"\.typesense\.net$", "convex": r"\.convex\.cloud$", "hasura": r"\.hasura\.app$",
+    "coolify": r"^app\.coolify\.io$", "infisical": r"^(?:app|us|eu)\.infisical\.com$",
+}.items()}
+OWN_SERVER = re.compile(r"(?i)\bself[- ]?host|\bauto[- ]?h[ée]berg|\b(?:on|sur) (?:the|our|my|le|notre|mon) (?:VPS|own server)\b")
+HOST_WORD = re.compile(r"(?<![\w.@/-])((?:[a-z0-9](?:[a-z0-9-]{0,62})\.){1,6}[a-z]{2,24})(?![\w-])", re.I)
+HOST_VALUES = {"vendor": "vendor", "me": "me", "self-hosted": "me", "self": "me"}  # a cell as Mario keeps it; else nothing
+
+
+def hosted_product(tool: str) -> str:
+    """The product of TWO_FORMS a Tool cell names ("Supabase Auth", "sentry.io"), or ""."""
+    words = re.findall(r"[a-z0-9]+", tool.lower())
+    return next((p for p in TWO_FORMS if p in words), "")
+
+
+def host_proof(product: str, row: str) -> str:
+    """Who hosts the tool, from what one row says: "vendor" (an address of the maker's cloud), "me" (self-hosted in
+    words, or an address such as n8n.example.com), "both" when the row says the two, "" when it says nothing."""
+    vendor, me = False, bool(OWN_SERVER.search(row))
+    for h in HOST_WORD.findall(row):
+        h = h.lower()
+        if TWO_FORMS[product].search(h):
+            vendor = True
+        elif product in h.split(".")[:-2] and squash(brand(h)) != product:  # n8n.example.com, never docs.n8n.io
+            me = True
+    return "both" if vendor and me else "vendor" if vendor else "me" if me else ""
+
+
+def add_hosted(lines: list) -> bool:
+    """Adds the Hosted by column (15/12/2026) to the tables that hold a tool which exists in both forms and have no such
+    column yet: just before In Mario. The other tables do not move. True when a table changed."""
+    rows, changed = rows_from(lines), False
+    heads = {id(h): h for _, c, h in rows if "hosted by" not in h and "type" in h
+             and c[h.index("type")].strip("` ").lower() in HOSTED_TYPES and hosted_product(c[h.index("tool")])}
+    for head in heads.values():
+        at = head.index("in mario")
+        first = next(i for i, _, h in rows if h is head)
+        while first > 0 and lines[first - 1].strip().startswith("|"):
+            first -= 1
+        for i in range(first, len(lines)):
+            if not lines[i].strip().startswith("|"):
+                break
+            c = cut(lines[i])
+            rule = set("".join(c)) <= set("-: ") and i == first + 1
+            c += ["---" if rule else ""] * (len(head) - len(c))
+            c.insert(at, "Hosted by" if i == first else "---" if rule else "")
+            lines[i] = "|" + "|".join(c) + "|" if rule else "| " + " | ".join(c) + " |"
+        changed = True
+    return changed
+
+
+def fill_hosted(lines: list, rows: list) -> list:
+    """Writes the empty Hosted by cells the rows prove by themselves. A cell somebody wrote stays. A product that one row
+    of the list shows at the maker's and another at home is written only where the row itself says it. Nothing sure:
+    the cell stays empty, `--check` asks, and Mario alerts as before. Returns the names filled."""
+    said, todo, done = defaultdict(set), [], []
+    for i, c, h in rows:
+        if "hosted by" not in h or "type" not in h:
+            continue
+        product, kind = hosted_product(c[h.index("tool")]), c[h.index("type")].strip("` ").lower()
+        if not product or kind not in HOSTED_TYPES:
+            continue
+        text = " | ".join(x for x, name in zip(c, h) if name != "hosted by")
+        proof = host_proof(product, text)
+        cell = c[h.index("hosted by")].strip("` ").lower()
+        said[product].add(HOST_VALUES.get(cell) or proof)
+        if not cell:
+            todo.append((i, c, h, product, proof))  # the type alone proves nothing: agents mix service and software
+    for i, c, h, product, proof in todo:
+        if proof not in ("vendor", "me") or "both" in said[product]:
+            continue
+        c[h.index("hosted by")] = proof
+        lines[i] = "| " + " | ".join(c[:len(h)]) + " |"
+        done.append(re.sub(r"\s+", " ", c[h.index("tool")].replace("`", "")).strip())
+    return done
+
+
 def sent(c: list, header: list) -> str:
     """What a row sends to Mario: the slug chosen in In Mario, else the name of the Tool column."""
     slug = c[header.index("in mario")].strip("` ")
@@ -1705,8 +1828,8 @@ def sent(c: list, header: list) -> str:
 def names_of(rows: list) -> list:
     """The exact name and kind of each row, kept by Mario per project (docs/decisions.md, 06/12/2026): an alert on the
     self-hosted Sentry server then reaches only the project that runs it, not every project with the @sentry/react-native
-    library. Names (Tool, Type, In Mario) and the Version cell (an alert on versions the project does not run is set
-    aside, decided by Ilias on 06/12/2026), never a clue or a value, nor a row judged "nothing to follow"; at most 2000
+    library. Names (Tool, Type, In Mario), the Version cell (an alert on versions the project does not run is set
+    aside, decided by Ilias on 06/12/2026) and who hosts the tool (`vendor` or `me`, 15/12/2026), never a clue, an address or a value, nor a row judged "nothing to follow"; at most 2000
     rows of 120 characters."""
     seen, out_ = set(), []
     for _, c, h in rows:
@@ -1722,6 +1845,9 @@ def names_of(rows: list) -> list:
         version = " ".join(x for x in re.split(r"[\s,;|`]+", c[h.index("version")]) if EXACT.fullmatch(x))[:60].strip() if "version" in h else ""
         if version:
             row["version"] = version
+        host = HOST_VALUES.get(c[h.index("hosted by")].strip("` ").lower()) if "hosted by" in h else None
+        if host and kind in HOSTED_TYPES:
+            row["heberge"] = host
         out_.append(row)
     return out_[:2000]
 
@@ -1897,6 +2023,9 @@ def versions_of(root: Path, surveys: list, crowded: list | None = None) -> dict:
 
 
 PACKAGE_TYPES = {"library", "dev-tool", "sdk", "package", "framework", "paquet", "bibliothèque", "librairie"}
+# Programs whose name is also the name of an unrelated package: Apple's Xcode is not npm's `xcode` (six lists of 23 said
+# "Xcode 4.0.0", 15/12/2026). Only a Tool cell in backticks, the way a package is written, then takes the package's version.
+NOT_A_PACKAGE = {"xcode", "docker", "gradle", "git", "swift", "kotlin", "terraform", "pulumi", "android studio"}
 VERSIONISH = re.compile(r"[\^~<>=v]*\d[\w.+-]*|[*xX]")  # 7.30.4, ^7.0, >=2, 16.x: a version or a range, never a word
 
 
@@ -1917,6 +2046,14 @@ def refresh_versions(lines: list, rows: list, versions: dict) -> list:
         kind = c[h.index("type")].strip("` ").lower()
         name = re.sub(r"\s+", " ", c[h.index("tool")].replace("`", "")).strip()
         found = by_name.get(name.lower()) or set()
+        if name.lower() in NOT_A_PACKAGE and "`" not in c[h.index("tool")]:
+            old = [x for x in re.split(r"[\s,;]+", c[h.index("version")].strip("` ")) if x]
+            # the package's version, written before 15/12/2026: taken back (npm's stops at 4; Apple's Xcode 5 is of 2013, no app of today is built with it)
+            if old and all(x in found or (name.lower() == "xcode" and re.match(r"[1-5]\.", x)) for x in old):
+                c[h.index("version")] = ""
+                lines[i] = "| " + " | ".join(c[:len(h)]) + " |"
+                done.append(name)
+            continue
         if kind not in PACKAGE_TYPES or not 0 < len(found) <= 5:
             continue
         col = h.index("version")
@@ -1932,10 +2069,100 @@ def refresh_versions(lines: list, rows: list, versions: dict) -> list:
     return done
 
 
+# Tools of this computer the command may ask for their version (15/12/2026): name in letters and digits -> (command, the
+# version in its answer, the words that name it in a file). A closed list, programs that only print and stop. Never OpenSSH:
+# nor Git: their flaws also touch a server, often deployed by hand, and nothing in the project says so.
+_V = r"v?(\d+(?:\.\d+)+(?:-\d+(?![\w.]))?)(?![\w.]*[-_.]?(?:rc|beta|alpha|dev|pre))"
+MACHINE = {
+    "ffmpeg": (("ffmpeg", "-version"), r"^ffmpeg version n?" + _V, r"ffmpeg\w*|ffprobe|libav\w+"),
+    "imagemagick": (("magick", "-version"), r"ImageMagick " + _V, r"imagemagick|magick\w*|mogrify"),
+    "tesseractocr": (("tesseract", "--version"), r"^tesseract " + _V, r"\w*tesseract\w*"),
+    "homebrew": (("brew", "--version"), r"^Homebrew " + _V, r"brew|homebrew"),
+    "githubcli": (("gh", "--version"), r"^gh version " + _V, r"gh"),
+    "pandoc": (("pandoc", "--version"), r"^pandoc(?:\.exe)? " + _V, r"\w*pandoc\w*"),
+    "exiftool": (("exiftool", "-ver"), r"^" + _V, r"\w*exiftool\w*"),
+    "ytdlp": (("yt-dlp", "--version"), r"^" + _V, r"yt[-_]?dlp\w*"),
+    "xcode": (("xcodebuild", "-version"), r"^Xcode " + _V, r""),
+}
+MACHINE.update(tesseract=MACHINE["tesseractocr"], gh=MACHINE["githubcli"])
+SHELL_EXT = {".sh", ".bash", ".zsh", ".command", ".ps1", ".bat"}
+# a Python or JavaScript file is a side script only in a folder that says so: anywhere else it may be the app or its server
+SIDE_SCRIPT = re.compile(r"(?i)(^|/)(scripts?|tools?|outils?|tasks?)/(.*/)?[^/]+\.(py|js|mjs|cjs|ts|rb)$")
+RUNS_ELSEWHERE = re.compile(r"(?i)(^|/)(\.github/workflows/|\.gitlab-ci|\.circleci/|bitrise|codemagic|jenkinsfile|azure-pipelines|eas\.json$"
+                            r"|dockerfile|containerfile|(docker-)?compose[\w.-]*\.ya?ml$|procfile|aptfile|nixpacks|fly\.toml|render\.yaml|railway\.|app\.yaml$|serverless\.)")
+SERVER_PATH = re.compile(r"(?i)(^|[/_.-])(servers?|serveurs?|vps|deploy\w*|infra\w*|backend|api|workers?|functions|cron|services?|docker|hosting|remote)([/_.-]|$)")
+
+
+def only_here(words: str, s: dict) -> bool:
+    """Does this tool run on this computer only, as far as the project's files say? True only when its name is nowhere but in
+    side scripts and documents, when none of these scripts sits in a folder a server or a build machine uses, and when no
+    such machine's file names one of them. Any doubt is False: the version of this computer never speaks for a server."""
+    files = [(f, rel(f, s["root"])) for f in s["files"]]
+    elsewhere = [(f, r) for f, r in files if RUNS_ELSEWHERE.search(r)]
+    if not words:  # Xcode: never on a server, and named everywhere, so the question is only whether another machine builds it
+        return not elsewhere
+    rx = re.compile(r"(?i)(?<![\w])(?:" + words + r")(?![\w])")
+    homes = {r.rsplit("/", 1)[0] + "/" if "/" in r else "" for _, r in elsewhere if not r.startswith(".") and not r.endswith("eas.json")}
+    scripts = []
+    for f, r in files:
+        if f.suffix.lower() in DOC_EXT or SECRET_FILE.search(f.name) or not rx.search(read(f)):
+            continue
+        if f.suffix.lower() not in SHELL_EXT and not SIDE_SCRIPT.search(r) or SERVER_PATH.search(r) or any(r.startswith(h) for h in homes):
+            return False
+        scripts.append(f.name)
+    return bool(scripts) and not any(name in text for f, _ in elsewhere for text in [read(f)] for name in scripts)
+
+
+def ask_machine(command: tuple, pattern: str, root: Path) -> str:
+    """The version a tool of this computer prints, or "". Never a program of the project: its folder may be in the PATH."""
+    path = shutil.which(command[0])
+    try:
+        real = Path(path or "").resolve()
+        if not path or not os.path.isabs(path) or any(root.resolve() in (x, *x.parents) for x in (Path(path), real)):
+            return ""
+        out = subprocess.run([path, *command[1:]], capture_output=True, stdin=subprocess.DEVNULL, timeout=10, cwd=os.path.expanduser("~"))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return ""
+    m = re.search(pattern, out.stdout.decode("utf-8", "replace")[:2000], re.M)
+    return m.group(1) if m else ""
+
+
+HERE = " (this computer)"  # closes a version this script read here: it only ever rewrites or takes back its own
+
+
+def machine_versions(rows: list, lines: list, s: dict) -> list:
+    """Writes the version of this computer in the Version cell of a `dev-tool` row (a tool used only to build or test) of
+    MACHINE, when the project uses it here only (see only_here). An alert already fixed on this computer is then set aside.
+    Only an empty cell or one it wrote itself, marked HERE: what the agent or the human noted stays, it may be a server's.
+    The project uses it elsewhere too since: taken back. Returns the names updated."""
+    done = []
+    for i, c, h in rows:
+        if "version" not in h or "type" not in h or c[h.index("type")].strip("` ").lower() != "dev-tool":
+            continue
+        name = re.sub(r"\s+", " ", c[h.index("tool")].replace("`", "")).strip()
+        tool = MACHINE.get(re.sub(r"[^a-z0-9]", "", name.lower()))
+        cell = c[h.index("version")].strip("` ")
+        mine = cell.endswith(HERE.strip())
+        if not tool or cell and not mine:
+            continue
+        have = ask_machine(tool[0], tool[1], s["root"])
+        if not have and not mine:
+            continue
+        here = only_here(tool[2], s)
+        value = "" if not here else have + HERE if have else cell  # not installed on this one: another computer's stays
+        if cell == value:
+            continue
+        c[h.index("version")] = value
+        lines[i] = "| " + " | ".join(c[:len(h)]) + " |"
+        done.append(name)
+    return done
+
+
 def refresh(md: Path, root: Path):
     """--versions: the Version cells of the list, from the lock files, with no call to Mario (the hook after an update)."""
     lines, rows = table_of(md)
-    done = refresh_versions(lines, rows, versions_of(root, [survey(root)]))
+    seen = survey(root)
+    done = refresh_versions(lines, rows, versions_of(root, [seen])) + machine_versions(rows, lines, seen)
     if done:
         write_list(md, "\n".join(lines) + "\n")
     for name in done:
@@ -2014,7 +2241,7 @@ SURE_FILES = [  # a file that names its tool without a doubt: (start of the surv
     ("GitLab CI", "GitLab CI", "platform", "Runs the CI pipelines"), ("Codemagic", "Codemagic", "platform", "Builds the app in CI"),
     ("Bitrise", "Bitrise", "platform", "Builds the app in CI"), ("fastlane", "fastlane", "dev-tool", "Automates builds and store uploads"),
     ("Terraform", "Terraform", "dev-tool", "Describes the infrastructure as code"), ("Pulumi", "Pulumi", "dev-tool", "Describes the infrastructure as code"),
-    ("Docker", "Docker", "software", "Builds and runs the project's containers"),
+    ("Docker", "Docker Engine", "software", "Builds and runs the project's containers"),
     ("Xcode", "Xcode", "dev-tool", "Builds the Apple app"),
     ("App Store Connect", "App Store Connect", "platform", "Receives the iOS builds"),
     ("Google Play Console", "Google Play Console", "platform", "Receives the Android builds"),
@@ -2104,8 +2331,8 @@ def sure_rows(rows: list, surveys: list, header: list) -> list:
             if m:
                 add("Swift", "runtime", "Language of the Apple app", tick(where), m.group(1))
             for start, tool, kind, what in SURE_FILES:
-                if label.startswith(start):
-                    add(tool, kind, what, tick(where))
+                if label.startswith(start):  # "Docker" alone is the row of a list of before 15/12/2026
+                    add(tool, kind, what, tick(where), "", ("docker",) if start == "Docker" else ())
             for rx, tool, kind, what, words in CONFIG_ROWS:
                 m = re.match(rx, label)
                 if m:
@@ -2180,8 +2407,12 @@ def add_rows(md: Path, surveys: list):
     last = rows[-1][0]
     added = package_rows(rows, surveys)
     lines[last + 1:last + 1] = added
+    add_hosted(lines)
+    hosted = fill_hosted(lines, rows_from(lines))
     write_list(md, "\n".join(lines) + "\n")
     print(f"# Mario rows of `{md.name}`\n")
+    if hosted:
+        print(f"Hosted by written from what the rows say: {', '.join(hosted)}.\n")
     if not added:
         print("Every package of the survey already has its row. Nothing written.")
         return
@@ -2292,7 +2523,7 @@ def report_fill(d: dict, linked: list, several: list, maybe: list, missing: list
         out(", ".join(missing))
         out("")
     out("After your corrections: `--body` again, send it, `--fill` again. Edit a cell by hand, never the table with sed.")
-    n = len([f for f in d.get("alertes") or [] if isinstance(f, dict)])
+    n = len([f for f in d.get("alertes") or [] if isinstance(f, dict) and not to_know(f)])
     out(f"\nMario's answer holds {n} alert sheet(s). Once the matching is right, step 6: "
         "`--alerts LIST ANSWER.json`, then check each alert against the project and tell Mario your verdict.")
 
@@ -2412,6 +2643,12 @@ def steps_of(f: dict) -> list:
             [(f"g{i}", "humain", t, False) for i, t in enumerate(f.get("gestes_manuels") or [], 1)])
 
 
+def to_know(f: dict) -> bool:
+    """A sheet with nothing to fix in the code (Mario's `a_savoir`: an attack on the customers of a service, an outage)
+    that nobody answered: named to the agent, no verdict asked. The human's "this affects me" is a verdict (en_cours)."""
+    return f.get("a_savoir") is True and not f.get("suivi") and not f.get("attente_levee")
+
+
 def problems_of(f: dict) -> list:
     """What is still missing on one sheet before it counts as handled."""
     if f.get("type") in ("panne", "maintenance"):
@@ -2481,9 +2718,12 @@ def alerts(md: Path, answer: Path):
         get = lambda col: c[header.index(col)].strip() if col in header else ""  # noqa: E731
         if re.fullmatch(r"[a-z0-9][a-z0-9-]*", slug):
             by_slug[slug].append((get("tool"), get("version"), get("clues")))
-    sheets, not_here = [], []
+    sheets, not_here, know = [], [], []
     for f in d["alertes"]:
         if not (isinstance(f, dict) and f.get("id")):
+            continue
+        if to_know(f):
+            know.append(f)
             continue
         look = [str(x) for x in f.get("a_chercher_dans_les_verrous") or [] if str(x).strip()]
         # a compromise sheet is never set aside on today's lock files: the bad version may have come and gone, and
@@ -2525,8 +2765,16 @@ def alerts(md: Path, answer: Path):
         for f in account:
             out(f"- `{f['id']}` {(f.get('service') or {}).get('nom')}: {str(f.get('titre') or '')[:100]}")
         out("")
+    if know:
+        out(f"Good to know ({len(know)}): nothing to fix in the code, no verdict expected, not counted as an alert. The human "
+            "reads them on the dashboard. Only if one really touches this project (a trace you found), send `en_cours` with "
+            "what you found:")
+        for f in know[:20]:
+            out(f"- `{f['id']}` {(f.get('service') or {}).get('nom')}, {f.get('type')}, {(f.get('date') or '')[:10]}: {str(f.get('titre') or '')[:100]}"
+                + (f" · look for its traces: `{CMD + ' exposed' if CMD else 'mario exposed'} {f['id']}`" if f.get("exposition") else ""))
+        out("")
     if not sheets:
-        out("No alert sheet in this answer. Tell the human, with the number of tools Mario does not watch"
+        out("No alert sheet to check in this answer. Tell the human, with the number of tools Mario does not watch"
             + (" and the known flaws above." if flaws else "."))
         out("\n0 alert left.")
         return
