@@ -7,6 +7,8 @@
 
 <h1 align="center">Mario Radar</h1>
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-simplibotai-mario-plugin-069479ce/badge.svg)](https://www.tensorblock.co/mcp/servers/github-simplibotai-mario-plugin-069479ce)
+
 <p align="center">
   <b>Your project runs on hundreds of services. Any of them can have a breach.<br>
   Mario warns you first. Your agent does the rest.<br>
