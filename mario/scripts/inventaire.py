@@ -486,6 +486,7 @@ class Leave:
         self.skip = {f: r for f, r, problem in (line or []) if not problem}
         self.hit = set()  # the Skip folders items that matched a folder
         self.ignored = defaultdict(list)  # ignore file -> paths it left out, relative to the project
+        self.worktrees = []  # the git worktrees met inside the project: copies of a repository, never its code
         self.rules = {}
 
     def rules_of(self, real_d: str) -> list:
@@ -516,6 +517,9 @@ class Leave:
         if r in self.skip:
             self.hit.add(r)
             return True
+        if worktree(os.path.join(real_d, x)):
+            self.worktrees.append(r + "/")  # 14/12/2026: three worktrees inside Mario's folder sent its test bench's
+            return True                     # fake project to the account (39 false flaws in one mail)
         if os.path.exists(os.path.join(real_d, x, ".git")):
             return False  # a repository of its own (app/ with its own repo, listed in the .gitignore above): read it
         label = ignored_by(os.path.join(real_d, x), True, self.rules_of(real_d))
@@ -536,11 +540,34 @@ class Leave:
         """Is this path (relative to the project) inside a folder left out?"""
         r = r.replace(os.sep, "/")
         gone = list(self.hit) + [x.rstrip("/") for v in self.ignored.values() for x in v if x.endswith("/")]
+        gone += [x.rstrip("/") for x in self.worktrees]
         return any(r == g or r.startswith(g + "/") for g in gone)
 
     def summary(self) -> dict:
         return {"line": self.line, "skipped": [(f, self.skip[f]) for f in sorted(self.hit)],
-                "ignored": {k: v for k, v in sorted(self.ignored.items())}}
+                "ignored": {k: v for k, v in sorted(self.ignored.items())}, "worktrees": sorted(self.worktrees)}
+
+
+def worktree(folder: str) -> bool:
+    """Is this folder a git worktree (`git worktree add`), another checkout of a repository? Its `.git` is a file that
+    points into a `.git/worktrees/` folder. Its files are a copy of a branch, test benches and fake projects included,
+    never the project's own code: the survey leaves it out. A submodule (its `.git` file points into `.git/modules/`)
+    and a repository of its own (a `.git` folder) are read as before."""
+    f = os.path.join(folder, ".git")
+    if not os.path.isfile(f) or os.path.islink(f):
+        return False
+    try:
+        with open(f, encoding="utf-8", errors="replace") as h:
+            line = h.read(4096).strip()
+    except OSError:
+        return False
+    if not line.startswith("gitdir:"):
+        return False
+    # The path ends with <repository>.git/worktrees/<name>: a submodule of a worktree (…/worktrees/<name>/modules/…) or a
+    # repository whose git folder sits under a folder named worktrees (~/worktrees/foo.git) is not a worktree.
+    path = line[len("gitdir:"):].splitlines()[0].strip().replace("\\", "/").rstrip("/")
+    parts = path.split("/")
+    return len(parts) >= 3 and parts[-2] == "worktrees" and parts[-3].endswith(".git") and parts[-1] != ""
 
 
 def _own(d: str, f: str) -> bool:
@@ -1311,6 +1338,10 @@ def left_note(left: dict) -> str:
             ex = ", ".join(v[:3]) + (f" (+{len(v) - 3})" if len(v) > 3 else "")
             parts.append(f"{k}: {len(v)} ({ex})")
         lines.append("Left out by the project's ignore files: " + "; ".join(parts) + ".")
+    if left.get("worktrees"):
+        w = left["worktrees"]
+        lines.append(f"Left out, git worktrees (other checkouts of a repository, not this project's code): {len(w)} ("
+                     + ", ".join(w[:3]) + (f" (+{len(w) - 3})" if len(w) > 3 else "") + ").")
     return "\n".join(lines)
 
 
