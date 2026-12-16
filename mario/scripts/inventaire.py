@@ -2741,6 +2741,9 @@ def alerts(md: Path, answer: Path):
         out(f"## Known flaws in the exact versions of this project: {(d.get('versions') or {}).get('failles_total')}\n")
         out("Mario asked the public database OSV which known flaws touch the version of each package of the lock file. "
             "Not news: some are old. Not always reachable: read the link of a flaw before saying the project is at risk. "
+            "One that nobody can use against this project (a tool that only builds or tests and reads only the project's "
+            "own files, a function nothing here calls) is not affected, not waiting: set it aside with your proof "
+            "(`non_concerne`, skill, \"Out of reach\"), never a MALICIOUS VERSION. In doubt, leave it open. "
             "Updating a package is the human's call: say what you would change (package, from, to) and wait for their yes.\n")
         for t in flaws:
             out(f"- **{t.get('paquet')} {t.get('version')}**: {t.get('nombre')} flaw(s), worst {t.get('gravite') or 'unknown'}, "
@@ -2858,9 +2861,10 @@ def alerts(md: Path, answer: Path):
         out("")
     out("## Verdicts\n")
     out("- `non_concerne`: this project is not affected. Reason = the proof: the version in the lock file against the fixed "
-        "one, or the feature the project does not use (with the file you read).")
+        "one, or the feature the project does not use (with the file you read). A flaw out of reach counts too: a tool that "
+        "only builds or tests and reads only the project's own files, a function nothing here calls.")
     out("- `en_cours`: affected; you did your part, steps are left. Reason = what you changed, what is left and who does it.")
-    out("- `en_attente`: you checked it, and nothing can be done in the project for now: the fix is not out yet, or it "
+    out("- `en_attente`: you checked it, the project can really be hit, and nothing can be done in it for now: the fix is not out yet, or it "
         "depends on a vendor or on a later release. Reason = what you wait for and when to look again. The sheet stays open "
         "(you check it again at the next run) but the human sees it in amber, not in red. When you wait for a system "
         "package (the Chromium of a Debian image, a library of Ubuntu or Alpine), add "

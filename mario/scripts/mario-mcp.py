@@ -104,6 +104,7 @@ ACCOUNT_TOOLS = [
     tool("mario_verdict", "Record a verdict",
          "Records what one project did about one alert, once checked in the project's code. `fixed` needs every step "
          "in `steps_done`. Hit, with the fix waiting for the human's yes: `in_progress` now, never left `open`. "
+         "A flaw nobody can reach here (build tool never shipped, function never called) is `not_affected`, not `waiting`. "
          "`ignored` is the human's decision: `confirm: true` after their yes. `open` clears the verdict and its ticks.",
          {"id": text("Alert id"), "project": text("Project name or id"), "status": {"type": "string", "enum": list(STATUSES),
                      "description": "What the project did about the alert; open clears the verdict"},
@@ -638,7 +639,9 @@ def after_connect(shown: str) -> str:
     shown = re.sub(r" ?\(id for POST /api/v1/versions/<id>/statut: [^)\n]{0,200}\)", "", shown)
     shown, cut = re.subn(r"When the human settles or sets one aside, tell Mario: POST /api/v1/versions/[^\n]*",
                          "What was decided about a known flaw (settled, set aside, waiting) is recorded by the human on their "
-                         "dashboard: this server has no tool for it, and the key is not yours to use.", shown)
+                         "dashboard: this server has no tool for it, and the key is not yours to use. One that nobody can "
+                         "use against this project (a tool that only builds or tests and reads only the project's own files, "
+                         "a function nothing here calls): tell them it is not affected, with your proof, never for a malicious version.", shown)
     # the command speaks to whoever typed it ("your next commit"); read by an agent, that is an order to commit
     shown = shown.replace(": keep it in your next commit.", ": a file of the project, for the human's next commit.")
     shown = shown.replace(" : garde-le dans ton prochain commit.", " : un fichier du projet, pour le prochain commit de l'humain.")

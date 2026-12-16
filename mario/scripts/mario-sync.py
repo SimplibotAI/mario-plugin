@@ -1430,8 +1430,11 @@ def flaws_block(v: dict, lang: str) -> str:
         out.append("\nUpdating a package is the human's call: say what you would change and wait for their yes. When the "
                    "human settles or sets one aside, tell Mario: POST /api/v1/versions/<id>/statut with "
                    '{"statut": "regle" | "ignore" | "non_concerne" | "en_attente" | "ouverte", "raison": "..."} '
-                   "(ids: " + ", ".join(f"{x.get('faille')}={x.get('id')}" for x in rows[:5] if x.get("id")) + ("..." if len(rows) > 5 else "") + "). When you update packages and leave "
-                   "some flaws open (a major version that may break the app, no fixed version yet), record why on each one, "
+                   "(ids: " + ", ".join(f"{x.get('faille')}={x.get('id')}" for x in rows[:5] if x.get("id")) + ("..." if len(rows) > 5 else "") + "). One that nobody can use against this "
+                   "project (a tool that only builds or tests and reads only the project's own files, a function nothing "
+                   "here calls) is not affected: read its link, prove it in the code, then send non_concerne yourself with "
+                   "that proof, never en_attente (even when the fix is a major version its tools refuse), and never for a malicious version; in doubt, leave it open. When you update packages and leave "
+                   "some other flaws open (a major version that may break the app, no fixed version yet), record why on each one, "
                    'so the human sees it on the dashboard: the same call with {"statut": "en_attente", "raison": "<why, and '
                    'what it waits for>"}.\n')
     if done:
