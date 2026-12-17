@@ -1,6 +1,6 @@
 {
   "name": "mario",
-  "version": "1.0.12",
+  "version": "1.0.13",
   "description": "Mario Radar, breach alerts for the tools your project depends on, built for agents: connect a project, keep its list of tools up to date while you work, hear about open alerts when a session starts, and use Mario's MCP tools",
   "author": {
     "name": "Simplibot",

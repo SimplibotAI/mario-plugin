@@ -1165,7 +1165,11 @@ def sync(root: Path, force: bool, connect: bool = False, same: bool = False):
         own_versions = len(inv.machine_versions(rows, lines, surveys[0]))
     versions = row_versions(rows, inv.versions_of(root, surveys, crowded), inv.EXACT)  # the versions installed: a new version is a new call (06/12/2026)
     inherited = (inherited or 0) + own_versions + len(inv.refresh_versions(lines, rows, versions))  # and the Version cells follow an update by themselves
-    names = inv.names_of(rows)  # the exact names Mario keeps per project, to sort its alerts
+    found = inv.runtime_versions(surveys[0]) if hasattr(inv, "runtime_versions") else None  # an older inventaire.py again
+    if found is not None:  # the version of each language, from every file that says it (17/12/2026)
+        inherited += len(inv.refresh_runtimes(lines, rows, found))
+    names_of = lambda: inv.names_of(rows, found) if found is not None else inv.names_of(rows)  # noqa: E731
+    names = names_of()  # the exact names Mario keeps per project, to sort its alerts
     more = hashlib.sha256(json.dumps([clues, aside, ask, none, nothing, names, versions], sort_keys=True).encode()).hexdigest()[:16]
     print_ = fingerprint(project, tools, more)
     if isinstance(state.get("panne"), dict):  # the last run broke: this one sends, so the dashboard sees it works again
@@ -1236,7 +1240,7 @@ def sync(root: Path, force: bool, connect: bool = False, same: bool = False):
         lines = [re.sub(r"^Last check:.*$", f"Last check: {date.today().isoformat()}", x) for x in lines]
         _write(md, lines, md_text, lang, len(added) or changed or inherited)
     tools2, ask2, none2 = sorted_rows(rows)  # what the next run will send
-    more = hashlib.sha256(json.dumps([clues, aside, ask2, none2, nothing, inv.names_of(rows), versions], sort_keys=True).encode()).hexdigest()[:16]
+    more = hashlib.sha256(json.dumps([clues, aside, ask2, none2, nothing, names_of(), versions], sort_keys=True).encode()).hexdigest()[:16]
     sent_print = fingerprint(inv.project_of(lines, md), tools2, more)
     # a row set to "nothing to follow" whose name Mario's catalogue knows now: said once per new sheet, not every run
     # (rows only: a name with no row answered Mario's check, the agent judged it seeing the sheet)

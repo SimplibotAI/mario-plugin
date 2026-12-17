@@ -1825,12 +1825,38 @@ def sent(c: list, header: list) -> str:
     return re.sub(r"\s+", " ", c[header.index("tool")].replace("`", "")).strip()
 
 
-def names_of(rows: list) -> list:
+def branch(v: str) -> str:
+    """A version with its last numbers missing, written as what it is: "24" is "24.x", every 24 (17/12/2026). Read as
+    24.0, it hid the alerts on 24.3, or was not sent at all. "7.4-alpine" (an image tag) says no more than "7.4"."""
+    v = re.sub(r"(?i)-(?:alpine|slim|bookworm|bullseye|buster|trixie|jammy|noble|lts|management|fpm|cli|apache|debian|ubuntu)(?![a-z]).*$", "", v.strip().lstrip("="))
+    return v.lstrip("v") + ".x" if re.fullmatch(r"v?\d+(?:\.\d+)?", v) else v
+
+
+def cell_versions(cell: str, kind: str = "") -> list:
+    """The versions a Version cell holds, as Mario compares them: ["22.23.4"], ["24.x"], [">=18<23"]. A cell with words of
+    someone's own gives only its exact versions, and so does the row of a package (its lock file says the rest)."""
+    text = re.sub(r"\([^()]*\)", " ", cell.replace("`", " "))  # "9.9.1 (iphone)"
+    text = re.sub(r"(>=|<=|[<>=^~])\s+(?=v?\d)", r"\1", text)  # ">= 16.17.4" is a range, never the version 16.17.4
+    parts = []
+    for x in re.split(r"[\s,;|]+", text):
+        if x.startswith("<") and parts and parts[-1].startswith(">") and "<" not in parts[-1]:
+            parts[-1] += x  # ">=18 <23" is one range
+        elif x:
+            parts.append(x)
+    if kind not in PACKAGE_TYPES:
+        whole = [branch(x) for x in parts]
+        if all(len(x) <= 60 and (SPEC.fullmatch(x) or EXACT.fullmatch(x)) for x in whole):
+            return list(dict.fromkeys(whole))
+    return list(dict.fromkeys(x for x in (y.lstrip("=") for y in parts) if EXACT.fullmatch(x)))
+
+
+def names_of(rows: list, read_: dict | None = None) -> list:
     """The exact name and kind of each row, kept by Mario per project (docs/decisions.md, 06/12/2026): an alert on the
     self-hosted Sentry server then reaches only the project that runs it, not every project with the @sentry/react-native
     library. Names (Tool, Type, In Mario), the Version cell (an alert on versions the project does not run is set
     aside, decided by Ilias on 06/12/2026) and who hosts the tool (`vendor` or `me`, 15/12/2026), never a clue, an address or a value, nor a row judged "nothing to follow"; at most 2000
-    rows of 120 characters."""
+    rows of 120 characters. read_ (runtime_versions, 17/12/2026): for a language, the name of the file that said each version
+    (`package.json`, never its folder), so that the dashboard can say what Mario read."""
     seen, out_ = set(), []
     for _, c, h in rows:
         nom = re.sub(r"\s+", " ", c[h.index("tool")].replace("`", "")).strip()[:120]
@@ -1842,9 +1868,11 @@ def names_of(rows: list) -> list:
         if slug.lower() == "nothing to follow":  # judged to give Mario nothing to watch: Mario keeps none of these
             continue
         row = {"nom": nom, "type": kind, "slug": slug if re.fullmatch(r"[a-z0-9][a-z0-9-]{0,79}", slug) and slug != "not-found" else ""}
-        version = " ".join(x for x in re.split(r"[\s,;|`]+", c[h.index("version")]) if EXACT.fullmatch(x))[:60].strip() if "version" in h else ""
-        if version:
+        version = " ".join(cell_versions(c[h.index("version")], kind)) if "version" in h else ""
+        if version and len(version) <= 60:  # longer: none is sent, a cut could drop the one that is hit, or make up another
             row["version"] = version
+        for k, v in ((read_ or {}).get(runtime_of(c, h)) or {}).items():
+            row[k] = [list(x) for x in v[:10]]
         host = HOST_VALUES.get(c[h.index("hosted by")].strip("` ").lower()) if "hosted by" in h else None
         if host and kind in HOSTED_TYPES:
             row["heberge"] = host
@@ -2069,6 +2097,177 @@ def refresh_versions(lines: list, rows: list, versions: dict) -> list:
     return done
 
 
+# ---------- the version of the language that runs the project (17/12/2026) ----------
+# 8 projects were warned of a flaw of Node 26 while they run 22 or 24: the version was in a file Mario did not read, or
+# was not sent. Every file that says it is read. Two kinds: what runs the project ("lu"), and what only builds it, eas.json
+# and the CI ("indices"), shown as a hint and never used to set an alert aside.
+LANGUAGES = {"node": "Node.js", "nodejs": "Node.js", "python": "Python", "ruby": "Ruby", "php": "PHP", "golang": "Go", "go": "Go",
+             "rust": "Rust", "bun": "Bun", "deno": "Deno"}
+ONE_VERSION = {".nvmrc": "Node.js", ".node-version": "Node.js", ".python-version": "Python", ".ruby-version": "Ruby"}
+IMAGE_LINE = re.compile(r"^[ \t]*(?:FROM[ \t]+(?:--platform=\S+[ \t]+)?|(?:-[ \t]*)?image:[ \t]*)[\"']?([^\s\"']+)", re.M | re.I)
+ARG_LINE = re.compile(r"^[ \t]*(?:ARG|ENV)[ \t]+(\w+)(?:=|[ \t]+)[\"']?([^\s\"']+)", re.M)
+
+
+def specs(text: str) -> list:
+    """The versions a file's own words stand for: "^22 || >=24" is ["^22", ">=24"], "18 - 20" is [">=18<=20"], "lts/*" is
+    ["*"], any version. What it cannot read is "*" too: a doubt is kept, never dropped."""
+    out_ = []
+    for x in str(text).strip().strip("\"'").split("||")[:10]:
+        x = re.sub(r"^\s*(\S+)\s+-\s+(\S+)\s*$", r">=\1 <=\2", x[:200])
+        x = re.sub(r"!=\s*[\w.*]+|===?", " ", x.replace(",", " "))  # Python: one version less is still the same range
+        x = re.sub(r"~=\s*v?(\d+)\.\d+(?![.\d])", lambda m: ">=" + m.group(0)[2:].strip() + f" <{int(m.group(1)) + 1}", x).replace("~=", "~").replace("~>", "~")
+        x = re.sub(r"(>=|<=|[<>=^~])\s+", r"\1", x.strip())
+        parts = x.split()
+        x = "".join(parts) if len(parts) > 1 and all(re.match(r"[<>]", y) for y in parts) else x
+        x = branch(re.sub(r"\.[*X]", ".x", x))
+        out_.append(x if x not in ("x", "X") and len(x) <= 40 and (partial(x) or EXACT.fullmatch(x) and vkey(x)) else "*")
+    return list(dict.fromkeys(out_))
+
+
+def within(a: str, b: str) -> bool:
+    """Is every version `a` stands for also one of `b`?"""
+    x, y = span(a), span(b)
+    return bool(x and y) and vcmp(x[0], y[0]) >= 0 and (y[1] is None or x[1] is not None and vcmp(x[1], y[1]) <= 0)
+
+
+def image_language(image: str) -> tuple:
+    """("Node.js", "24-alpine") of node:24-alpine, or ("", "")."""
+    name, _, tag = image.split("@")[0].rpartition(":") if ":" in image.split("@")[0].rsplit("/", 1)[-1] else (image.split("@")[0], "", "")
+    last = name.rsplit("/", 1)[-1].lower()
+    m = re.fullmatch(r"(nodejs|python)(\d+)(?:-debian\d+)?", last)  # gcr.io/distroless/nodejs22-debian12
+    if m:
+        return LANGUAGES[m.group(1)], m.group(2)[0] + "." + m.group(2)[1:] if m.group(1) == "python" and len(m.group(2)) > 1 else m.group(2)
+    return LANGUAGES.get(last, ""), tag
+
+
+def file_versions(r: str, text: str) -> list:
+    """What one file says of the languages: [(language, its own words, file name as Mario knows it, "runs", "limit" or
+    "builds")]. "limit": the versions the code accepts (`engines`), which the file beside it may make more precise."""
+    name, out_ = r.rsplit("/", 1)[-1], []
+    if name in ONE_VERSION:
+        return [(ONE_VERSION[name], next((x.split("#")[0].strip() for x in text.splitlines() if x.split("#")[0].strip()), "*"), name, "runs")]
+    if name == ".tool-versions":
+        for m in re.finditer(r"^[ \t]*(\w+)[ \t]+(\S+)", text, re.M):
+            out_.append((LANGUAGES.get(m.group(1)), m.group(2), name, "runs"))
+    elif name == "runtime.txt":
+        m = re.match(r"\s*(python|ruby)-(\S+)", text)
+        out_ += [(LANGUAGES[m.group(1)], m.group(2), name, "runs")] if m else []
+    elif name == "package.json":
+        try:
+            engines = json.loads(text).get("engines")
+        except (ValueError, AttributeError):
+            engines = None
+        for k, v in (engines.items() if isinstance(engines, dict) else ()):
+            out_.append((LANGUAGES.get(str(k)), str(v), name, "limit"))
+    elif name == "pyproject.toml":
+        m = re.search(r"""^requires-python[ \t]*=[ \t]*["']([^"'\n]+)""", text, re.M)
+        out_ += [("Python", m.group(1), name, "limit")] if m else []
+    elif name in ("firebase.json", "app.yaml", "serverless.yml"):
+        for m in re.finditer(r"""^[ \t]*["']?runtime["']?[ \t]*:[ \t]*["']?(nodejs|python|ruby|go|php)(\d+)(\.(?:\d+|x))?""" if name != "firebase.json"
+                             else r"""["']runtime["']\s{0,20}:\s{0,20}["'](nodejs|python)(\d+)()""", text, re.M):
+            n = m.group(2)
+            n = n if m.group(3) or m.group(1) == "nodejs" or len(n) < 2 else n[0] + "." + n[1:]  # python312 is 3.12
+            out_.append((LANGUAGES[m.group(1)], n + (m.group(3) or ""), name, "runs"))
+    elif name in ("nixpacks.toml", "netlify.toml"):
+        for m in re.finditer(r"""(NODE|PYTHON|RUBY|GO|BUN|PHP)_VERSION["']?[ \t]*=[ \t]*["']?([^\s"'#]+)|\b(nodejs|python)[-_](\d+)""", text):
+            lang, n = (m.group(1) or m.group(3)).lower(), m.group(2) or m.group(4)
+            out_.append((LANGUAGES[lang], n[0] + "." + n[1:] if m.group(3) == "python" and len(n) > 1 else n, name, "runs"))
+    elif name == "eas.json":
+        for m in re.finditer(r'"(node|bun)"\s{0,20}:\s{0,20}"([^"\n]+)"', text):
+            out_.append((LANGUAGES[m.group(1)], m.group(2), name, "builds"))
+    elif RUNS_DOCKER.search(name):
+        label = "docker-compose.yml" if name.endswith((".yml", ".yaml")) else "Dockerfile"
+        args = dict(ARG_LINE.findall(text))
+        for m in IMAGE_LINE.finditer(text):
+            image = re.sub(r"\$\{?(\w+)(?::?-([^}]*))?\}?", lambda v: args.get(v.group(1)) or v.group(2) or "$", m.group(1))
+            lang, tag = image_language(image)
+            out_.append((lang, "*" if "$" in tag else tag or "*", label, "runs"))
+        for k, v in args.items():
+            m = re.fullmatch(r"(NODE|PYTHON|RUBY|PHP|GO|GOLANG|BUN|DENO|RUST)_VERSION", k)
+            if m and "$" not in v:
+                out_.append((LANGUAGES[m.group(1).lower()], v, label, "runs"))
+    elif ci_file(r):
+        for m in re.finditer(r"""^[ \t]*(?:-[ \t]*)?(node|python|ruby|go|bun|deno|php)-version:[ \t]*(\[[^\]\n]*\]|[^#\n]+)""", text, re.M):
+            for v in re.split(r",", m.group(2).strip().strip("[]")):
+                if "$" not in v and v.strip(" \"'"):
+                    out_.append((LANGUAGES[m.group(1)], v.strip(" \"'"), "ci", "builds"))
+    return [x for x in out_ if x[0]]
+
+
+RUNS_DOCKER = re.compile(r"(?i)^(?:docker|container)file(?:\..+)?$|\.dockerfile$|^(?:docker-)?compose[\w.-]*\.ya?ml$")
+
+
+def ci_file(r: str) -> bool:
+    """A file of the CI: .github/workflows, .github/actions or .gitlab-ci.yml (no expression: a long path stays fast)."""
+    r = "/" + r
+    return r.endswith("/.gitlab-ci.yml") or r.endswith((".yml", ".yaml")) and ("/.github/workflows/" in r or "/.github/actions/" in r)
+
+
+VERSION_SAID = {*ONE_VERSION, ".tool-versions", "runtime.txt", "package.json", "pyproject.toml", "firebase.json", "app.yaml", "serverless.yml",
+                "nixpacks.toml", "netlify.toml", "eas.json"}
+
+
+def runtime_versions(s: dict) -> dict:
+    """{"Node.js": {"lu": [("22.x", "package.json")], "indices": [("24.19.0", "eas.json")]}}: what the files of the
+    project say of the version of each language. Two folders that disagree are both kept: only the human knows which one
+    is on the server."""
+    runs, builds = defaultdict(list), defaultdict(list)
+    for f in s["files"]:
+        r = rel(f, s["root"])
+        if f.name not in VERSION_SAID and not RUNS_DOCKER.search(f.name) and not ci_file(r):
+            continue
+        if NOT_SCRIPT.search(r) or re.search(r"(^|/)(MarioTools|mario|\.stversions)/", r):
+            continue
+        for lang, words, name, role in file_versions(r, read(f)):
+            for v in specs(words):
+                (builds if role == "builds" else runs)[lang].append((v, name, r.rsplit("/", 1)[0] if "/" in r else "", role))
+    found = {}
+    for lang in {*runs, *builds}:
+        # `engines: ">=22"` beside a .nvmrc that says 24: the more precise one, when it fits in the range
+        kept = [x for x in runs[lang] if not (x[3] == "limit" and any(
+            y[2] == x[2] and y[0] != x[0] and within(y[0], x[0]) and not within(x[0], y[0]) for y in runs[lang]))]
+        one = list({x[0]: (x[0], x[1]) for x in reversed(kept)}.values())
+        if len(" ".join(x[0] for x in one)) > 60:  # more than Mario keeps: the widest say it all
+            one = [x for x in one if not any(within(x[0], y[0]) and not within(y[0], x[0]) for y in one)]
+        if len(" ".join(x[0] for x in one)) > 60:
+            one = [("*", one[0][1])]
+        hints = sorted({(x[0], x[1]) for x in builds[lang] if x[0] != "*"})
+        found[lang] = {k: v for k, v in (("lu", sorted(one, key=lambda x: (span(x[0])[0][0], x))), ("indices", hints[:10])) if v}
+    return found
+
+
+def runtime_of(c: list, h: list) -> str:
+    """The language a row of the list stands for ("Node.js", its type `runtime`), or ""."""
+    if "type" not in h or c[h.index("type")].strip("` ").lower() != "runtime":
+        return ""
+    name = c[h.index("tool")].replace("`", "").split("(", 1)[0].strip()
+    return LANGUAGES.get(squash(name[:-8] if name.lower().endswith(" runtime") else name), "")
+
+
+def refresh_runtimes(lines: list, rows: list, found: dict) -> list:
+    """Writes what the files say in the Version cell of the languages. Only a cell that is empty or holds nothing but
+    versions, and never an exact version the files allow: that one was read on the server, it settles what they leave
+    open. Returns the names updated."""
+    done = []
+    for i, c, h in rows:
+        said = [v for v, _ in (found.get(runtime_of(c, h)) or {}).get("lu") or []] if "version" in h else []
+        if not said:
+            continue
+        col = h.index("version")
+        cell = c[col].strip("` ")
+        have = cell_versions(cell)
+        if cell and (not have or re.search(r"[A-Za-z]{3}|\(", cell)):
+            continue  # words of someone's own, or the version of this computer
+        exact = [v for v in have if not partial(v)]
+        if sorted(have) == sorted(said) or exact and exact == have and all(any(within(v, w) for v in have) for w in said) \
+                and all(any(within(v, w) for w in said) for v in have):
+            continue
+        c[col] = ", ".join(said)
+        lines[i] = "| " + " | ".join(c[:len(h)]) + " |"
+        done.append(re.sub(r"\s+", " ", c[h.index("tool")].replace("`", "")).strip())
+    return done
+
+
 # Tools of this computer the command may ask for their version (15/12/2026): name in letters and digits -> (command, the
 # version in its answer, the words that name it in a file). A closed list, programs that only print and stop. Never OpenSSH:
 # nor Git: their flaws also touch a server, often deployed by hand, and nothing in the project says so.
@@ -2162,7 +2361,8 @@ def refresh(md: Path, root: Path):
     """--versions: the Version cells of the list, from the lock files, with no call to Mario (the hook after an update)."""
     lines, rows = table_of(md)
     seen = survey(root)
-    done = refresh_versions(lines, rows, versions_of(root, [seen])) + machine_versions(rows, lines, seen)
+    done = refresh_versions(lines, rows, versions_of(root, [seen])) + refresh_runtimes(lines, rows, runtime_versions(seen)) \
+        + machine_versions(rows, lines, seen)
     if done:
         write_list(md, "\n".join(lines) + "\n")
     for name in done:
@@ -2175,9 +2375,10 @@ def body(md: Path, name: str = ""):
         m = re.search(r"(?m)^Project:\s*(.+)$", "\n".join(lines))
         name = m.group(1).strip() if m else md.resolve().parent.parent.name
     tools = list(dict.fromkeys(x for x in (sent(c, h) for _, c, h in rows) if x))
-    out_ = {"projet": name, "outils": tools, "lignes": names_of(rows)}
     root = md.resolve().parent.parent
-    out_["versions"] = versions_of(root, [survey(root)])
+    seen = survey(root)
+    out_ = {"projet": name, "outils": tools, "lignes": names_of(rows, runtime_versions(seen))}
+    out_["versions"] = versions_of(root, [seen])
     m = re.search(r"(?m)^Project id:[ \t]*(\S*)[ \t]*$", "\n".join(lines))
     if m and re.fullmatch(r"p-[0-9a-f]{12}", m.group(1)):
         out_["projet_id"] = m.group(1)  # the project Mario gave this list, whatever its name says now
@@ -2311,10 +2512,12 @@ def sure_rows(rows: list, surveys: list, header: list) -> list:
         e = new.setdefault(tool, [kind, what, [], ""])
         if clues and clues not in e[2]:
             e[2].append(clues)
-        e[3] = e[3] or re.sub(r"[|`\r\n]+", " ", version).strip()
+        said = [v for v, _ in (found.get(tool) or {}).get("lu") or []] if kind == "runtime" else []
+        e[3] = e[3] or ", ".join(said) or re.sub(r"[|`\r\n]+", " ", version).strip()
 
     for s in surveys:
         root, platform = s["root"], s["platform"]
+        found = runtime_versions(s)  # every file that says it, not the first one found
         engines = {ENGINES[n]: v for entries in s["pkgs"].values() for eco, n, v, scope in entries if scope == "engine" and n in ENGINES}
         for label, where in platform.items():
             if label.startswith("Runtime: "):
@@ -2544,6 +2747,8 @@ def versus(have: str, fixed: list) -> str:
     h = numbers(have)
     if not h:
         return "no version in the list: read it in the lock file"
+    if any(map(partial, cell_versions(have))):
+        return f"{have} does not say the exact version: read it, then compare with the fixed ones"
     fx = [numbers(f) for f in fixed if numbers(f)]
     if not fx:
         return f"{have}: the sheet gives no fixed version, compare with the affected ones"
@@ -2580,12 +2785,76 @@ def vcmp(a, b) -> int:
     return (x > y) - (x < y)
 
 
+# ---- a version known in part (17/12/2026): the same lines in inventaire.py and in serveur/tri_projets.py ----
+# "24.x" is every 24, ">=20" is 20 and all that follow, "*" is any version. One operator per piece, so that a text
+# matches in one way only (no slow match on a long one).
+_NUM = r"v?\d+(?:\.(?:\d+|[xX*]))*(?:[-+][0-9A-Za-z][0-9A-Za-z.-]*)?"
+SPEC = re.compile(rf"(?:>=|<=|>|<|\^|~|=)?{_NUM}(?:(?:>=|<=|>|<){_NUM})*|[*xX]")
+PART_OF = re.compile(r"[<>^~*]|\.[xX](?![0-9A-Za-z])|^[xX]$")
+
+
+def partial(v: str) -> bool:
+    """Does this text stand for several versions ("24.x", ">=20", "^22.3", "*"), not for one?"""
+    return bool(SPEC.fullmatch(str(v or ""))) and bool(PART_OF.search(str(v)))
+
+
+def just_after(k: tuple) -> tuple:
+    """The first place after a version read by vkey: before the next one, whatever it is."""
+    return k[0], k[1], k[2] + ((9,),)
+
+
+def next_branch(nums: tuple) -> tuple:
+    """Where the branch of these numbers stops: 24 stops at 25, before the test versions of 25 (rank -1)."""
+    return nums[:-1] + (nums[-1] + 1,), -1, ()
+
+
+def span(v: str):
+    """A version, whole or in part, as (the lowest one, the first place after the last one); None in second place when it
+    has no end. None when the text is no version."""
+    v = str(v or "").strip()
+    if not partial(v):
+        k = vkey(v)
+        return (k, just_after(k)) if k else None
+    low, high = ((0,), 1, ()), None
+    for op, num in re.findall(rf"(>=|<=|>|<|\^|~|=)?({_NUM})", v):
+        nums = tuple(int(x) for x in re.match(r"v?(\d+(?:\.\d+)*)", num).group(1).split("."))
+        whole = len(nums) > 2 and not re.search(r"\.[xX*]", num)
+        first = vkey(num) if whole else (nums, 1, ())
+        last = just_after(first) if whole else next_branch(nums)  # "<=20" takes every 20, as npm reads it
+        if op == "^":  # up to the first number that is not 0
+            last = next_branch(next((nums[:i + 1] for i, x in enumerate(nums) if x), nums))
+        elif op == "~":
+            last = next_branch(nums[:2])
+        start = None if op in ("<", "<=") else (last if whole else (last[0], 1, ())) if op == ">" else first
+        end = None if op in (">", ">=") else first if op == "<" else last
+        low = start if start and vcmp(start, low) > 0 else low
+        high = end if end and (high is None or vcmp(end, high) < 0) else high
+    return low, high
+
+
+def span_in_range(v: str, bounds: list):
+    """A version known in part against the bounds of one range: True when every version it stands for is inside, False
+    when none is, None when some are and some are not (only the exact version can tell)."""
+    low, high = span(v)
+    if high is not None and vcmp(low, high) >= 0:
+        return None  # ">=5<3": nothing fits, so nothing is proved
+    every = True
+    for op, k in bounds:
+        start = k if op in (">=", "=") else just_after(k) if op == ">" else None
+        end = k if op == "<" else just_after(k) if op in ("<=", "=") else None
+        if start and high is not None and vcmp(high, start) <= 0 or end and vcmp(low, end) >= 0:
+            return False
+        every = every and (not start or vcmp(low, start) >= 0) and (not end or high is not None and vcmp(high, end) <= 0)
+    return True if every else None
+# ---- end of the shared lines ----
+
+
 def in_range(have: str, rng: str):
     """Is this version in one affected range of a sheet (">= 7.0.0, < 7.30.4")? None when it cannot tell.
     A stable 16.2.1 is never hit by a flaw of the 16.5.0 canaries. A pre-release inside a range that names no
     pre-release of its numbers (2.0.0-rc1 against "< 2.0.0") gives None: the semver rule says out, the code may not."""
     h = vkey(have)
-    if not h:
+    if not h and not partial(have):
         return None
     bounds = []
     for part in str(rng or "").split(","):
@@ -2594,6 +2863,8 @@ def in_range(have: str, rng: str):
         if not k:
             return None
         bounds.append((m.group(1), k))
+    if partial(have):
+        return span_in_range(have, bounds)
     ok = {"<": lambda c: c < 0, "<=": lambda c: c <= 0, ">": lambda c: c > 0, ">=": lambda c: c >= 0, "=": lambda c: c == 0}
     inside = all(ok[op](vcmp(h, k)) for op, k in bounds)
     if h[1] == 0 and any(k[0] == h[0] for _, k in bounds) and not any(k[1] == 0 and k[0] == h[0] for _, k in bounds):
@@ -2605,13 +2876,15 @@ def in_range(have: str, rng: str):
 
 def versus_product(have: str, p: dict) -> str:
     """The row's version against the ranges of one product of the sheet: a hint the agent confirms in the lock file."""
-    if not vkey(have):
+    mine = cell_versions(have)  # "24" is every 24 (17/12/2026)
+    if not mine and not vkey(have):
         return "no version in the list: read it in the lock file"
     if not p.get("touchees"):
         return f"{have}: the sheet gives no affected range for {p.get('nom')}, compare with the fixed versions"
-    hits = [in_range(have, r) for r in p["touchees"]]
+    hits = [in_range(v, r) for v in mine or [have] for r in p["touchees"]]
     if any(hits):
-        fix = [f for f in p.get("corrigees") or [] if vkey(f) and vcmp(vkey(f), vkey(have)) > 0]
+        low = min((span(v)[0] for v in mine or [have]), key=cmp_to_key(vcmp))
+        fix = [f for f in p.get("corrigees") or [] if vkey(f) and vcmp(vkey(f), low) > 0]
         fix = min(fix, key=cmp_to_key(lambda a, b: vcmp(vkey(a), vkey(b)))) if fix else None  # 7.30 == 7.30.0
         return f"{have} is IN an affected range of {p.get('nom')}: likely affected" + (f", fixed in {fix}" if fix else "") + \
             (f" (only if: {p['condition']})" if p.get("condition") else "") + " (confirm in the lock file)"
