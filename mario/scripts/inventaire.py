@@ -20,7 +20,9 @@ options).
 --rows adds to the list one row for each package of the survey that has none yet (name, type, manifest, version).
 --check reads the list you wrote and prints every clue of the survey that no row accounts for.
 --versions writes the installed version (from the lock files) in the Version cell of each package row, after an update.
---body prints the JSON body to send to Mario, from the Tool column (or the In Mario column once it holds a slug).
+--body prints the JSON body to send to Mario, from the Tool column (or the In Mario column once it holds a slug). A row
+settled as `nothing to follow` or `set aside` is never sent as a tool, and a `no match` row goes in `sans_fiche`, as
+`mario sync` does (18/12/2026).
 --fill writes Mario's answer in the In Mario column. With --rows and --versions, the only things this script ever writes, and only
 in the list.
 --alerts prints, for each alert sheet of Mario's answer, the rows of the list it concerns, their versions against the
@@ -1011,7 +1013,7 @@ def survey(root: Path) -> dict:
                 pass
         elif name == "Package.swift" or name == "project.pbxproj":
             for m in re.finditer(r'(?:url:\s*|repositoryURL = )"(https?://[^"]+)"', text):
-                pkgs[r].append(("swiftpm", m.group(1), "", "prod"))
+                pkgs[r].append(("swiftpm", m.group(1), ffmpeg_tag(m.group(1)), "prod"))
             for m in re.finditer(r'SWIFT_VERSION"? = "?([\d.]+)"?;|swift-tools-version:\s*([\d.]+)', text):
                 platform[f"Swift {m.group(1) or m.group(2)} (the language: a runtime row)"].add(r)
             if "DEVELOPMENT_TEAM" in text:
@@ -1886,6 +1888,20 @@ EXACT = re.compile(r"v?\d+\.\d+(?:(?:\.\d+)*\+[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*|
 ECO_NAMES = {"gem": "rubygems"}  # the survey's name to Mario's, as mario-sync writes it
 
 
+FFMPEG_LIB = re.compile(r"/(?:lib)?(?:avcodec|avformat|avutil|avdevice|avfilter|swscale|swresample|postproc|ffmpeg)[\w-]*"
+                        r"\.xcframework\.zip$", re.I)
+FFMPEG_TAG = re.compile(r"/releases/download/[^/]*?\bn(\d+\.\d+(?:\.\d+)?)\b[^/]*/")
+
+
+def ffmpeg_tag(url: str) -> str:
+    """The FFmpeg version of a prebuilt FFmpeg library a Swift package downloads: MPVKit's
+    ".../releases/download/0.41.0-n8.1.2/Libavcodec-GPL.xcframework.zip" is FFmpeg 8.1.2 ("n8.1.2" is FFmpeg's own
+    tag). Only for FFmpeg's libraries: the other files of the same release (gnutls, libass) are not at 8.1.2, and
+    "0.41.0" is MPVKit's number. Read on 18/12/2026: an FFmpeg alert found Notflix's player with no version."""
+    m = FFMPEG_TAG.search(url) if FFMPEG_LIB.search(url) else None
+    return m.group(1) if m else ""
+
+
 def lock_versions(root: Path) -> dict:
     """Every package of every lock file of the project, sub-packages included, with all its versions:
     {"npm:undici": {"6.29.1"}}. Read once per project, nothing but names and version numbers."""
@@ -2041,7 +2057,9 @@ def versions_of(root: Path, surveys: list, crowded: list | None = None) -> dict:
         for entries in s["pkgs"].values():
             for eco, name, v, scope in entries:
                 v = str(v or "").strip().lstrip("=")
-                if scope != "engine" and not name.startswith("http") and EXACT.fullmatch(v):
+                if scope != "engine" and EXACT.fullmatch(v):
+                    if name.startswith("http"):  # a prebuilt library (ffmpeg_tag): named by its file, as its row is
+                        name = name.rstrip("/").rsplit("/", 1)[-1]
                     out[f"{ECO_NAMES.get(eco, eco)}:{name}"].add(v)
     # more than 5 versions: none is sent (a cut could drop the affected one), the alert then goes as before
     keep = sorted((k, sorted(v)) for k, v in out.items() if len(k) <= 200 and 0 < len(v) <= 5)
@@ -2369,15 +2387,41 @@ def refresh(md: Path, root: Path):
         print(f"- `{name}`")
 
 
+def body_tools(rows: list) -> tuple:
+    """The rows of the list as --body sends them: (tools to follow, names with no sheet, names with nothing to follow),
+    sorted as `mario sync` sorts them (sorted_rows of mario-sync.py, 18/12/2026). The server replaces the services a
+    project follows with what `outils` resolves to: a row the agent settled as `nothing to follow` or `set aside` sent
+    there by its name made the project follow that service again (Dreamal's `vercel.app` row brought back Vercel and
+    its Next.js sheets). A `no match` row is the agent's no: it goes in `sans_fiche`, never in `outils`. Every other row
+    (a slug, `slug?`, `?`, `not found`, an empty cell) is sent as before, so that --fill can still write its cell."""
+    tools, none, nothing = [], [], []
+    for _, c, h in rows:
+        cell = c[h.index("in mario")].strip("` ").strip().lower()
+        name = re.sub(r"\s+", " ", c[h.index("tool")].replace("`", "")).strip()[:120]
+        if cell in ("nothing to follow", "set aside"):
+            if cell == "nothing to follow" and name:  # never kept by Mario, read to say whether its catalogue knows it now
+                nothing.append(name)
+        elif cell == "no match":
+            if name:
+                none.append(name)
+        else:
+            tools.append(sent(c, h))
+    return tuple(list(dict.fromkeys(x for x in xs if x)) for xs in (tools, none, nothing))
+
+
 def body(md: Path, name: str = ""):
     lines, rows = table_of(md)
     if not name:
         m = re.search(r"(?m)^Project:\s*(.+)$", "\n".join(lines))
         name = m.group(1).strip() if m else md.resolve().parent.parent.name
-    tools = list(dict.fromkeys(x for x in (sent(c, h) for _, c, h in rows) if x))
+    tools, none, nothing = body_tools(rows)
     root = md.resolve().parent.parent
     seen = survey(root)
     out_ = {"projet": name, "outils": tools, "lignes": names_of(rows, runtime_versions(seen))}
+    if none:
+        out_["sans_fiche"] = none
+    if nothing:
+        out_["rien_a_suivre"] = nothing
     out_["versions"] = versions_of(root, [seen])
     m = re.search(r"(?m)^Project id:[ \t]*(\S*)[ \t]*$", "\n".join(lines))
     if m and re.fullmatch(r"p-[0-9a-f]{12}", m.group(1)):
