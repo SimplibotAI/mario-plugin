@@ -1,0 +1,21 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "mario",
+  "version": "1.0.15",
+  "description": "Mario Radar, breach alerts for the tools your project depends on, built for agents: connect a project, keep its list of tools up to date while you work, hear about open alerts when a session starts, and use Mario's MCP tools",
+  "author": {
+    "name": "Simplibot",
+    "url": "https://marioradar.com"
+  },
+  "homepage": "https://marioradar.com",
+  "repository": "https://github.com/SimplibotAI/mario-plugin",
+  "license": "MIT",
+  "keywords": [
+    "security",
+    "dependencies",
+    "supply-chain",
+    "alerts",
+    "vulnerabilities",
+    "mcp"
+  ]
+}

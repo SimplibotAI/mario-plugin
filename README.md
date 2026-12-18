@@ -88,10 +88,10 @@ The hooks and scripts call no model of their own, and none of them can block you
 | Path | What it is |
 |---|---|
 | `.claude-plugin/marketplace.json` | Lets Claude Code install the plugin from this repository |
-| `mario/.claude-plugin/plugin.json`, `mario/.antigravity-plugin/plugin.json`, `mario/package.json` | The plugin's description for Claude Code, Antigravity and OpenCode |
-| `mario/hooks/hooks.json`, `mario/hooks.json` | The three moments the plugin acts (session start, after an edit, before a deploy) |
+| `mario/.claude-plugin/plugin.json`, `mario/.antigravity-plugin/plugin.json`, `mario/package.json`, `mario/plugin.json` | The plugin's description for Claude Code, Antigravity, OpenCode and GitHub Copilot CLI (`plugin.json` follows the Agent Plugins format) |
+| `mario/hooks/hooks.json`, `mario/hooks.json`, `mario/com.github.copilot/hooks/hooks.json` | The three moments the plugin acts (session start, after an edit, before a deploy), for Claude Code, Antigravity and GitHub Copilot CLI |
 | `mario/skills/mario/SKILL.md` | The skill: tells your agent how to use Mario. It reads the current procedure online at marioradar.com |
-| `mario/.mcp.json`, `mario/scripts/mario-mcp.py` | The MCP server the plugin starts in Claude Code (https://marioradar.com/docs#mcp-server) |
+| `mario/.mcp.json`, `mario/mcp.json`, `mario/scripts/mario-mcp.py` | The MCP server the plugin starts in Claude Code and in GitHub Copilot CLI (https://marioradar.com/docs#mcp-server) |
 | `mario/scripts/mario_hook.py` | The hooks for Claude Code and GitHub Copilot CLI |
 | `mario/scripts/mario_agy.py` | The same hooks, in the shape Antigravity expects |
 | `mario/opencode/index.js` | The same hooks for OpenCode 1 and 2 |
@@ -138,10 +138,10 @@ opencode plugin add 'github:SimplibotAI/mario-plugin#main::path:mario'
 agy plugin install /path/to/mario-plugin/mario
 ```
 
-GitHub Copilot CLI, from a copy of this repository (keep the folder, Copilot reads the plugin from it):
+**GitHub Copilot CLI**, in a terminal:
 
 ```bash
-copilot plugin marketplace add /path/to/mario-plugin
+copilot plugin marketplace add SimplibotAI/mario-plugin
 copilot plugin install mario@mario
 ```
 
