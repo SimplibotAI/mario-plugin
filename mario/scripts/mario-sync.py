@@ -1163,7 +1163,9 @@ def sync(root: Path, force: bool, connect: bool = False, same: bool = False):
     if hasattr(inv, "machine_versions"):  # an older inventaire.py next to this file
         # the tools only this computer runs (15/12/2026), before row_versions: what it writes is sent in this same run
         own_versions = len(inv.machine_versions(rows, lines, surveys[0]))
-    versions = row_versions(rows, inv.versions_of(root, surveys, crowded), inv.EXACT)  # the versions installed: a new version is a new call (06/12/2026)
+    sure: list = []  # the registries whose lock files were read in full: Mario may set aside a package in none of them
+    found_versions = inv.versions_of(root, surveys, crowded, sure) if hasattr(inv, "LOCKS_SURE") else inv.versions_of(root, surveys, crowded)
+    versions = row_versions(rows, found_versions, inv.EXACT)  # the versions installed: a new version is a new call (06/12/2026)
     inherited = (inherited or 0) + own_versions + len(inv.refresh_versions(lines, rows, versions))  # and the Version cells follow an update by themselves
     found = inv.runtime_versions(surveys[0]) if hasattr(inv, "runtime_versions") else None  # an older inventaire.py again
     if found is not None:  # the version of each language, from every file that says it (17/12/2026)
@@ -1187,7 +1189,8 @@ def sync(root: Path, force: bool, connect: bool = False, same: bool = False):
     ident = project_id_of(lines)
     body = {"projet": project, "outils": tools, "a_valider": ask, "sans_fiche": none,
             "depuis": (date.today() - timedelta(days=DAYS)).isoformat(), "indices": clues, "ecartes": aside,
-            "rien_a_suivre": nothing, "lignes": names, "versions": versions, "paquets_sans_version": crowded, "declencheurs": triggers(state)}
+            "rien_a_suivre": nothing, "lignes": names, "versions": versions, "paquets_sans_version": crowded,
+            "verrous_complets": sure, "declencheurs": triggers(state)}
     if ident and ident != "new":
         body["projet_id"] = ident  # the project, whatever its name says now
     else:  # a first send: by name, and Mario never merges it into another app of the same name in silence

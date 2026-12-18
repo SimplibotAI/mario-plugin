@@ -1902,34 +1902,66 @@ def ffmpeg_tag(url: str) -> str:
     return m.group(1) if m else ""
 
 
+# The registry of each lock file, for LOCKS_SURE. The formats read by a parser that sees every entry (JSON, or blocks
+# counted against what was read) can vouch that nothing was left out; the others, read by a pattern, cannot.
+LOCK_REGISTRY = {"package-lock.json": "npm", "npm-shrinkwrap.json": "npm", "yarn.lock": "npm", "pnpm-lock.yaml": "npm",
+                 "bun.lock": "npm", "bun.lockb": "npm", "poetry.lock": "pypi", "uv.lock": "pypi", "Pipfile.lock": "pypi",
+                 "Cargo.lock": "cargo", "Gemfile.lock": "rubygems", "composer.lock": "composer", "go.sum": "go",
+                 "pubspec.lock": "pub", "packages.lock.json": "nuget", "mix.lock": "hex", "gradle.lockfile": "maven",
+                 "Package.resolved": "spm", "Podfile.lock": "cocoapods", "renv.lock": "cran", "Manifest.toml": "julia",
+                 "cabal.project.freeze": "hackage", "stack.yaml.lock": "hackage"}
+LOCKS_VOUCH = {"package-lock.json", "npm-shrinkwrap.json", "poetry.lock", "uv.lock", "Pipfile.lock", "Cargo.lock",
+               "composer.lock", "packages.lock.json"}
+LOCKS_SURE = {}  # str(root) -> the registries whose every lock file was read in full (18/12/2026), for Mario's sort
+
+
 def lock_versions(root: Path) -> dict:
     """Every package of every lock file of the project, sub-packages included, with all its versions:
-    {"npm:undici": {"6.29.1"}}. Read once per project, nothing but names and version numbers."""
+    {"npm:undici": {"6.29.1"}}. Read once per project, nothing but names and version numbers.
+    Also notes in LOCKS_SURE[str(root)] the registries Mario may take as read in full (18/12/2026): every lock file of
+    that registry was read (none too big, none unreadable), by a parser that sees each entry, and each entry had an exact
+    version; and the survey read every file of the project. Mario then sets aside an alert on a package in none of them
+    (tri_projets.absent_des_verrous). In any doubt, the registry is left out and the alert is looked for here, as before."""
     out = defaultdict(set)
+    read, doubt = set(), set()
 
-    def add(eco, name, v):
+    def add(eco, name, v) -> bool:
         v = str(v or "").strip()
         if name and EXACT.fullmatch(v):
             out[f"{eco}:{name}"].add(v.lstrip("v") if eco != "go" else v)
+            return True
+        return False
     for f in walk(root):
         if not is_lock(f.name) or root not in f.parents:
             continue
+        eco = LOCK_REGISTRY.get(f.name, "other")
+        (read if f.name in LOCKS_VOUCH else doubt).add(eco)
         t = plain_text(f, 32_000_000)
         if t is None:
+            doubt.add(eco)
             continue
         if f.name in ("package-lock.json", "npm-shrinkwrap.json"):
             try:
                 d = json.loads(t)
             except ValueError:
+                doubt.add(eco)
                 continue
             for k, v in (d.get("packages") or {}).items():
                 if "node_modules/" in k and isinstance(v, dict):
-                    add("npm", k.rsplit("node_modules/", 1)[1], v.get("version"))
+                    # a workspace of the project itself (`link`) has no version of its own. An alias
+                    # ("my-alias": "npm:real-pkg@1") is written under its alias with the real name in `name`: both kept.
+                    real = v.get("name")
+                    if not add("npm", real if isinstance(real, str) and real else k.rsplit("node_modules/", 1)[1],
+                               v.get("version")) and not v.get("link"):
+                        doubt.add(eco)
+                    if isinstance(real, str) and real:
+                        add("npm", k.rsplit("node_modules/", 1)[1], v.get("version"))
 
             def deps(tree):
                 for k, v in (tree or {}).items():
                     if isinstance(v, dict):
-                        add("npm", k, v.get("version"))
+                        if not add("npm", k, v.get("version")):
+                            doubt.add(eco)
                         deps(v.get("dependencies"))
             deps(d.get("dependencies"))
         elif f.name in ("yarn.lock", "bun.lock"):
@@ -1941,18 +1973,20 @@ def lock_versions(root: Path) -> dict:
             for m in re.finditer(r"^\s{2}'?/?(@?[^@\s'/][^@\s']*)@([0-9][^:'(\s]*)", t, re.M):
                 add("npm", m.group(1), m.group(2))
         elif f.name in ("uv.lock", "poetry.lock", "Cargo.lock"):
-            eco = "cargo" if f.name == "Cargo.lock" else "pypi"
-            for m in re.finditer(r'(?m)^\[\[package\]\]\s*\nname\s*=\s*"([^"]+)"\s*\nversion\s*=\s*"([^"]+)"', t):
-                add(eco, m.group(1).lower().replace("_", "-") if eco == "pypi" else m.group(1), m.group(2))
+            lus = sum(add(eco, m.group(1).lower().replace("_", "-") if eco == "pypi" else m.group(1), m.group(2)) for m in
+                      re.finditer(r'(?m)^\[\[package\]\]\s*\nname\s*=\s*"([^"]+)"\s*\nversion\s*=\s*"([^"]+)"', t))
+            if lus != len(re.findall(r"(?m)^\[\[package\]\]\s*$", t)):  # a block the pattern did not read
+                doubt.add(eco)
         elif f.name == "Pipfile.lock":
             try:
                 d = json.loads(t)
             except ValueError:
+                doubt.add(eco)
                 continue
             for part in ("default", "develop"):
                 for k, v in (d.get(part) or {}).items():
-                    if isinstance(v, dict):
-                        add("pypi", k.lower().replace("_", "-"), str(v.get("version", "")).lstrip("="))
+                    if isinstance(v, dict) and not add("pypi", k.lower().replace("_", "-"), str(v.get("version", "")).lstrip("=")):
+                        doubt.add(eco)
         elif f.name == "Gemfile.lock":
             for m in re.finditer(r"^    ([A-Za-z0-9_.-]+) \(([0-9][^)\s-]*)", t, re.M):
                 add("rubygems", m.group(1), m.group(2))
@@ -1960,11 +1994,12 @@ def lock_versions(root: Path) -> dict:
             try:
                 d = json.loads(t)
             except ValueError:
+                doubt.add(eco)
                 continue
             for part in ("packages", "packages-dev"):
                 for x in d.get(part) or []:
-                    if isinstance(x, dict):
-                        add("composer", x.get("name"), x.get("version"))
+                    if isinstance(x, dict) and not add("composer", x.get("name"), x.get("version")):
+                        doubt.add(eco)
         elif f.name == "go.sum":
             for m in re.finditer(r"^(\S+) (v[^\s/]+)(?:/go\.mod)? ", t, re.M):
                 add("go", m.group(1), m.group(2).removesuffix("+incompatible"))
@@ -1975,11 +2010,13 @@ def lock_versions(root: Path) -> dict:
             try:
                 d = json.loads(t)
             except ValueError:
+                doubt.add(eco)
                 continue
             for target in (d.get("dependencies") or {}).values():
                 for k, v in (target or {}).items() if isinstance(target, dict) else ():
-                    if isinstance(v, dict):
-                        add("nuget", k, v.get("resolved"))
+                    # a project of the solution itself (type Project) has no version of its own
+                    if isinstance(v, dict) and not add("nuget", k, v.get("resolved")) and v.get("type") != "Project":
+                        doubt.add(eco)
         elif f.name == "gradle.lockfile":  # Java and Kotlin (OSV: Maven, named group:artifact)
             for m in re.finditer(r"^([\w.-]+:[\w.-]+):([^:=\s]+)=", t, re.M):
                 add("maven", m.group(1), m.group(2))
@@ -2016,6 +2053,8 @@ def lock_versions(root: Path) -> dict:
         elif f.name.endswith(".opam.locked"):  # OCaml (OSV: opam)
             for m in re.finditer(r'"([A-Za-z0-9_-]+)"\s*\{\s*=\s*"v?([0-9][^"]*)"', t):
                 add("opam", m.group(1), m.group(2))
+    # a survey that left files unread (its limit) may have left a lock file out: nothing is vouched for then
+    LOCKS_SURE[str(root)] = set() if CUT.get(str(root)) else read - doubt
     return out
 
 
@@ -2041,14 +2080,18 @@ def action_versions(actions) -> dict:
     return out
 
 
-def versions_of(root: Path, surveys: list, crowded: list | None = None) -> dict:
+def versions_of(root: Path, surveys: list, crowded: list | None = None, sure: list | None = None) -> dict:
     """What Mario keeps of the installed versions: {"npm:next": ["15.5.19"]}, from the lock files (sub-packages included)
     and the exact versions the manifests pin. At most 5000 packages, 5 versions each, never anything but numbers.
     crowded: a list that receives the packages left out (more than 5 versions, or beyond the 5000), names only: Mario's
-    dated history must not read "left out" as "removed from the project"."""
+    dated history must not read "left out" as "removed from the project".
+    sure: a list that receives the registries whose lock files were read in full (LOCKS_SURE), sent as
+    `verrous_complets` (18/12/2026)."""
     out = defaultdict(set)
     for k, v in lock_versions(root).items():
         out[k] |= v
+    if sure is not None:
+        sure += sorted(LOCKS_SURE.get(str(root)) or ())
     for s in surveys:
         for extra in (image_versions(s.get("images")), action_versions(s.get("actions"))):
             for k, v in extra.items():
