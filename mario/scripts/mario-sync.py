@@ -162,18 +162,18 @@ NO_MATCH = "no match"
 
 TEXT = {
     "en": {"added": "{n} new tool(s) now watched: {names}.",
-           "toconfirm": "{n} tool(s) matched by name, not watched until checked. Ask your AI: \"confirm Mario's proposals\" "
+           "toconfirm": "{n} tool(s) matched by name, not watched until checked. Ask your agent: \"confirm Mario's proposals\" "
                         "({connect}).",
            "unknown": "{n} new tool(s) not in Mario's catalogue yet (asked for): {names}.",
-           "open": "{n} alert(s) still open. Ask your AI: \"handle my Mario alerts\".",
+           "open": "{n} alert(s) still open. Ask your agent: \"handle my Mario alerts\".",
            "flaws": "{n} known flaw(s) in the exact versions this project uses ({worst}), in {p} package(s): {names}. "
-                     "Ask your AI: \"handle my Mario alerts\".",
+                     "Ask your agent: \"handle my Mario alerts\".",
            "new": "just added",
            "hit": "was this project hit",
-           "hitcmd": "proof and keys to rotate: mario exposed {id}",
+           "hitcmd": "to check: mario exposed {id}",
            "written": "{f} updated ({n} row(s)): keep it in your next commit.",
            "copied": "this project came with a Mario list, not linked to your account on this computer: nothing sent. "
-                     "If it is yours: {trust} (an AI asks its human first).",
+                     "If it is yours: {trust} (an agent asks its human first).",
            "nokey": "no key (MARIO_API_KEY, or the file ~/.config/mario/key): nothing sent.",
            "down": "not reachable ({why}): nothing marked as sent, the next run sends again.",
            "retry": "Mario is restarting ({why}), new try in {s} s.",
@@ -189,26 +189,26 @@ TEXT = {
                       "in the CI's secrets)",
            "fix_refused": "read Mario's reason above; a 401 is a wrong or old key: {login}",
            "fix_down": "nothing to do if it is a short outage: the next run sends again",
-           "fix_list": "the list {list} lost its table: ask your AI \"reconnect Mario\" "
+           "fix_list": "the list {list} lost its table: ask your agent \"reconnect Mario\" "
                        "({connect})",
-           "fix_nolist": "get the list back from git (git checkout -- {list}), or ask your AI "
+           "fix_nolist": "get the list back from git (git checkout -- {list}), or ask your agent "
                          "\"reconnect Mario\"",
            "fix_lock": "remove {lock} if it is there (Mario makes a plain file under that name and removes it when a run "
                        "ends: a link or a folder there is not Mario's), and check that its folder can be written",
-           "fix_other": "ask your AI: \"Mario's sync is broken, fix it\" ({doctor})"},
+           "fix_other": "ask your agent: \"Mario's sync is broken, fix it\" ({doctor})"},
     "fr": {"added": "{n} nouvel(s) outil(s) suivi(s) : {names}.",
-           "toconfirm": "{n} outil(s) reconnu(s) par leur nom, pas suivis tant que personne n'a vérifié. Demande à ton IA : "
+           "toconfirm": "{n} outil(s) reconnu(s) par leur nom, pas suivis tant que personne n'a vérifié. Demande à ton agent : "
                         "« confirme les propositions de Mario » ({connect}).",
            "unknown": "{n} nouvel(s) outil(s) pas encore dans le catalogue de Mario (demande faite) : {names}.",
-           "open": "{n} alerte(s) encore ouverte(s). Demande à ton IA : « traite mes alertes Mario ».",
+           "open": "{n} alerte(s) encore ouverte(s). Demande à ton agent : « traite mes alertes Mario ».",
            "flaws": "{n} faille(s) connue(s) dans les versions exactes de ce projet ({worst}), dans {p} paquet(s) : {names}. "
-                     "Demande à ton IA : « traite mes alertes Mario ».",
+                     "Demande à ton agent : « traite mes alertes Mario ».",
            "new": "ajouté à l'instant",
            "hit": "ce projet a-t-il été touché",
-           "hitcmd": "preuve et clés à changer : mario exposed {id}",
+           "hitcmd": "à vérifier : mario exposed {id}",
            "written": "{f} mis à jour ({n} ligne(s)) : garde-le dans ton prochain commit.",
            "copied": "ce projet contient une liste Mario, pas reliée à ton compte sur cet ordinateur : rien d'envoyé. "
-                     "S'il est à toi : {trust} (une IA demande d'abord à son humain).",
+                     "S'il est à toi : {trust} (un agent demande d'abord à son humain).",
            "nokey": "pas de clé (MARIO_API_KEY, ou le fichier ~/.config/mario/key) : rien d'envoyé.",
            "down": "injoignable ({why}) : rien n'est marqué envoyé, le prochain passage renvoie.",
            "retry": "Mario redémarre ({why}), nouvel essai dans {s} s.",
@@ -224,14 +224,14 @@ TEXT = {
                       "dans les secrets de la CI)",
            "fix_refused": "lis la raison de Mario ci-dessus ; un 401 est une clé fausse ou ancienne : {login}",
            "fix_down": "rien à faire si c'est une courte coupure : le prochain passage renvoie",
-           "fix_list": "la liste {list} a perdu son tableau : demande à ton IA « rebranche Mario » "
+           "fix_list": "la liste {list} a perdu son tableau : demande à ton agent « rebranche Mario » "
                        "({connect})",
-           "fix_nolist": "reprends la liste dans git (git checkout -- {list}), ou demande à ton IA "
+           "fix_nolist": "reprends la liste dans git (git checkout -- {list}), ou demande à ton agent "
                          "« rebranche Mario »",
            "fix_lock": "supprime {lock} s'il existe (Mario crée un fichier ordinaire sous ce nom et le retire à la fin d'un "
                        "passage : un lien ou un dossier à cet endroit ne vient pas de Mario), et vérifie que son dossier "
                        "accepte l'écriture",
-           "fix_other": "demande à ton IA : « la synchro Mario est en panne, répare-la » ({doctor})"},
+           "fix_other": "demande à ton agent : « la synchro Mario est en panne, répare-la » ({doctor})"},
 }
 
 
@@ -1796,7 +1796,7 @@ def main():
             name, _, slug = value.rpartition(":") if opt == "--link" else (value, "", "")
             if not name.strip() or (opt == "--link" and not SLUG.match(slug.strip())):
                 sys.stderr.write('Mario: --not wants "Tool", --link wants "Tool: slug" (a slug of Mario\'s catalogue, see ' + cmd("search", "--search") + ").\n")
-                return
+                return 2 if connect else None  # a deliberate run: the agent must see it failed
             (links.append((name.strip(), slug.strip())) if opt == "--link" else nots.append(name.strip()))
         elif a in ("--drop", "--nothing", "--skip") or a.startswith(("--drop=", "--nothing=", "--skip=")):
             opt = a.split("=", 1)[0]
@@ -1805,7 +1805,7 @@ def main():
             name, _, why = value.rpartition(": ") if opt == "--skip" else value.partition(":")
             if not name.strip() or len(why.strip()) < 3:
                 sys.stderr.write(f'Mario: {opt} wants "Tool: reason" (the reason is written in the list).\n')
-                return
+                return 2 if connect else None  # a deliberate run: the agent must see it failed
             if opt == "--skip":  # several names share one reason: "git, make: plain shell commands"
                 skips += [(x.strip(), why.strip()) for x in name.split(",") if x.strip()]
             else:
@@ -1837,12 +1837,12 @@ def main():
         sys.stderr.write(f"Mario: {tied} is a link, not a file of this project. Mario reads and writes no list through a "
                          "link: nothing was read, written or sent. Mario never makes such a link: tell the human, who "
                          "puts the real file there or removes the link.\n")
-        return
+        return 2 if connect else None  # a deliberate run: the agent must see it failed
     odd = next((p for p in (list_of(root), home_of(root) / STATE) if (p.exists() or p.is_symlink()) and not p.is_file()), None)
     if odd:  # a named pipe, a device or a folder under one of Mario's names: reading it would wait for ever
         sys.stderr.write(f"Mario: {odd} is not a plain file. Mario reads only plain files there: nothing was read, written "
                          "or sent. Mario never makes such a thing: tell the human, who removes it.\n")
-        return
+        return 2 if connect else None  # a deliberate run: the agent must see it failed
     state_f = home_of(root) / STATE
     if all_files and (connect or state_f.parent.is_dir()) and root.is_dir() and not state_of(root).get("all_files"):
         try:  # remembered: every later run of this folder reads everything too, hooks included
@@ -1857,10 +1857,10 @@ def main():
     if connect:
         if not root.is_dir():
             sys.stderr.write(f"Mario: not a folder: {root}\n")
-            return
+            return 2 if connect else None  # a deliberate run: the agent must see it failed
         if not (HERE / "inventaire.py").is_file():
             sys.stderr.write(f"Mario: inventaire.py must sit next to this file ({HERE}). Get it back: {words()['getinv']}\n")
-            return
+            return 2 if connect else None  # a deliberate run: the agent must see it failed
         try:
             if not md.is_file():  # first time: the list is written here, the survey fills it
                 name = next((a.split("=", 1)[1] for a in args if a.startswith("--project=")), "") or name_of_folder(root)
@@ -1894,7 +1894,7 @@ def main():
                 if lost:
                     sys.stderr.write("Mario: no row of the list has this Tool name: " + ", ".join(lost)
                                      + ". No --confirm, --not, --link or --nothing was written.\n")
-                    return
+                    return 2 if connect else None  # a deliberate run: the agent must see it failed
                 norow = nothing_rows(lines, nothings)
                 if norow:
                     sys.stderr.write("Mario: no row has this name, written under `## Nothing to follow` only (it answers "
@@ -1904,7 +1904,7 @@ def main():
                 write_atomic(md, "\n".join(lines) + "\n")
         except OSError as e:
             sys.stderr.write(f"Mario: cannot write {md}: {e}\n")
-            return
+            return 2
         force = True
     if not md.is_file():
         if mine(root) or in_ci():  # the human's project lost its list: not a mere copy of the script
@@ -1970,5 +1970,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
-    sys.exit(0)
+    sys.exit(code if isinstance(code := main(), int) else 0)

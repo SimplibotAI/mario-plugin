@@ -11,6 +11,7 @@ It still answers under its own name, `python3 inventaire.py` with the same optio
     mario scan --body mario/tools.md > mario-outils.json
     mario scan --fill mario/tools.md mario-reponse.json
     mario alerts mario/tools.md mario-reponse.json              (by its own name: --alerts)
+    mario alerts mario/tools.md mario-reponse.json --have "ImageMagick=7.1.2-38" [--have ...]
     mario alerts --verdict mario/tools.md <sheet id> <status> "<reason>" [q1 g1 ...] [--also="Other project"]
         [--waits="<package> <family:release> <installed version>"] [--cve=CVE-...,CVE-...]
 
@@ -27,6 +28,8 @@ settled as `nothing to follow` or `set aside` is never sent as a tool, and a `no
 in the list.
 --alerts prints, for each alert sheet of Mario's answer, the rows of the list it concerns, their versions against the
 fixed ones, the steps to tick and what is still missing: run it again after each change until "0 alert left".
+A program several sheets name (ImageMagick, Chrome: a version that is not in the code) is listed once on top: read its
+version once and give it with --have "<program>=<version>"; each sheet then compares it with its ranges. Never written.
 --verdict prints the JSON body that tells Mario what you found and did on one sheet (sent by curl --data @-).
 --all-files, with any of them: reads every file. Without it the survey stops after 60,000 files of code,
 configuration and documents (data folders such as data/, corpus/ or assets/ are read last) and says which folders
@@ -2980,6 +2983,27 @@ def versus_product(have: str, p: dict) -> str:
     return f"{have} is outside every affected range of {p.get('nom')}: likely not affected (confirm in the lock file)"
 
 
+def have_side(have: str, p: dict) -> str:
+    """"in", "out" or "hand": a version the agent read once (--have) against one product of one sheet."""
+    mine = cell_versions(have)
+    if not p.get("touchees") or not (mine or vkey(have)):
+        return "hand"
+    hits = [in_range(v, r) for v in mine or [have] for r in p["touchees"]]
+    return "in" if any(hits) else "hand" if None in hits else "out"
+
+
+def program_groups(sheets: list) -> dict:
+    """The programs (`logiciel`, `docker`: a version that is not in the code) named by the sheets, each to its
+    (sheet number, products of that name on the sheet) list: ImageMagick named by 12 sheets is read once, not 12 times
+    (19/12/2026). A sheet that names the program twice (two lines of ranges) counts once."""
+    groups = defaultdict(dict)
+    for n, f in enumerate(sheets, 1):
+        for p in (f.get("qui_est_concerne") or {}).get("produits") or []:
+            if isinstance(p, dict) and p.get("nom") and p.get("registre") in ("logiciel", "docker"):
+                groups[str(p["nom"]).strip().lower()].setdefault(n, []).append(p)
+    return {k: sorted(g.items()) for k, g in groups.items()}
+
+
 def answer_of(path: Path) -> dict:
     try:
         d = json.loads(path.read_text("utf-8", "replace"))
@@ -3067,7 +3091,8 @@ def in_locks(root: Path, names: list) -> list:
     return found
 
 
-def alerts(md: Path, answer: Path):
+def alerts(md: Path, answer: Path, have: dict = None):
+    have = {k.strip().lower(): v.strip() for k, v in (have or {}).items()}
     lines, rows = table_of(md)
     d = answer_of(answer)
     project = project_of(lines, md)
@@ -3141,6 +3166,32 @@ def alerts(md: Path, answer: Path):
             + (" and the known flaws above." if flaws else "."))
         out("\n0 alert left.")
         return
+    groups = program_groups(sheets)
+    shared = {k: g for k, g in groups.items() if len(g) > 1 or k in have}
+    if shared:
+        me = f"{CMD} alerts" if CMD else f"{ME} --alerts"
+        out(f"## Programs named by several sheets: read each version once ({len(shared)})\n")
+        out("Their version is not in the code. Read it once where it runs (the sheet's read-only command, or ask the human), "
+            f"then run this again with it: `{me} \"$LIST\" ANSWER.json --have \"<program>=<version>\"` (one --have per "
+            "program). Each sheet then gets the comparison of that version with its affected ranges. Nothing is written "
+            "in the list; the verdicts stay yours, one per sheet, with where you read the version in the reason.")
+        for k, g in sorted(shared.items(), key=lambda x: -len(x[1])):
+            first = g[0][1][0]
+            name, nums = first["nom"], ", ".join(str(n) for n, _ in g)
+            how = next((p.get("lire_version") for _, ps in g for p in ps if p.get("lire_version")), None)
+            if k not in have:
+                out(f"- `{name}` ({first.get('registre')}), {len(g)} sheets ({nums})" + (f" · read it: {how}" if how else ""))
+                continue
+            sides = defaultdict(list)
+            for n, ps in g:  # IN as soon as one line of ranges holds it; outside only when every line leaves it out
+                each = {have_side(have[k], p) for p in ps}
+                sides["in" if "in" in each else "hand" if "hand" in each else "out"].append(str(n))
+            out(f"- `{name}` {have[k]} (given with --have), {len(g)} sheets: "
+                + "; ".join(f"{label} ({', '.join(sides[s])})" for s, label in
+                            (("out", f"{len(sides['out'])} outside every affected range, likely `non_concerne`"),
+                             ("in", f"{len(sides['in'])} IN an affected range, likely affected"),
+                             ("hand", f"{len(sides['hand'])} to compare by hand")) if sides[s]))
+        out("")
     left = []
     for n, f in enumerate(sheets, 1):
         svc = f.get("service") or {}
@@ -3165,7 +3216,11 @@ def alerts(md: Path, answer: Path):
             out(f"- Product hit: `{p['nom']}` ({p.get('registre')}) · affected: {', '.join(p.get('touchees') or []) or 'not given'}"
                 f" · fixed in: {', '.join(p.get('corrigees') or []) or 'not given'}"
                 + (f" · only if: {p['condition']}" if p.get("condition") else ""))
-            if p.get("registre") in ("logiciel", "docker"):  # a program on a server or a computer: its version is not in the code
+            if p.get("registre") in ("logiciel", "docker") and str(p["nom"]).strip().lower() in have:
+                v = have[str(p["nom"]).strip().lower()]
+                out(f"  - Your version, given with --have: {versus_product(v, p).replace(' (confirm in the lock file)', '')}. "
+                    "Say in the reason where you read it.")
+            elif p.get("registre") in ("logiciel", "docker"):  # a program on a server or a computer: its version is not in the code
                 out("  - Its version is not in the code: read it where it runs" + (f" ({p['lire_version']})" if p.get("lire_version") else "")
                     + ". Never open a file of secrets or log in to a server for this: ask the human for the version if you cannot read it.")
             elif p.get("lire_version"):
@@ -3397,6 +3452,19 @@ def products_used(s: dict) -> dict:
     s["_products"] = found
     return found
 
+def alert_haves(rest: list):
+    """--have "ImageMagick=7.1.2-38" (or --have=...), as many as needed: {program: version}; None when a word is not one."""
+    have, i = {}, 0
+    while i < len(rest):
+        x = rest[i][len("--have="):] if rest[i].startswith("--have=") else rest[i + 1] if rest[i] == "--have" and i + 1 < len(rest) else None
+        i += 1 if rest[i].startswith("--have=") else 2
+        name, _, version = (x or "").partition("=")
+        if not (name.strip() and version.strip()):
+            return None
+        have[name.strip()] = version.strip()
+    return have
+
+
 def main():
     for flow in (sys.stdout, sys.stderr):  # Python on Windows would write its own code page to whoever reads this
         if hasattr(flow, "reconfigure"):
@@ -3420,12 +3488,13 @@ def main():
         fill(Path(args[1]), Path(args[2]))
     elif args[:1] == ["--versions"] and len(args) in (2, 3):
         refresh(Path(args[1]), Path(args[2] if len(args) == 3 else Path(args[1]).resolve().parent.parent).resolve())
-    elif args[:1] == ["--alerts"] and len(args) == 3:
-        alerts(Path(args[1]), Path(args[2]))
+    elif args[:1] == ["--alerts"] and len(args) >= 3 and alert_haves(args[3:]) is not None:
+        alerts(Path(args[1]), Path(args[2]), alert_haves(args[3:]))
     elif args[:1] == ["--verdict"] and len(args) >= 5:
         verdict(Path(args[1]), args[2], args[3], args[4], args[5:])
     elif args[:1] == ["--alerts"]:
-        sys.exit("Usage: " + ("%s alerts LIST ANSWER.json" % CMD if CMD else "inventaire.py --alerts LIST.md ANSWER.json"))
+        sys.exit("Usage: " + ("%s alerts LIST ANSWER.json" % CMD if CMD else "inventaire.py --alerts LIST.md ANSWER.json")
+                 + ' [--have "<program>=<version>" ...]')
     elif args[:1] == ["--verdict"]:
         sys.exit("Usage: " + ("%s alerts" % CMD if CMD else "inventaire.py")
                  + ' --verdict LIST.md <sheet id> <non_concerne|en_cours|en_attente|regle|ignore> "<reason>" [q1 g1 ...]')
