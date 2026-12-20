@@ -25,26 +25,49 @@
 <p align="center">
   <a href="https://marioradar.com/radar/b-efea560f5cde"><img src="https://marioradar.com/radar/b-efea560f5cde.svg" alt="Mario Radar: this repository is watched by Mario Radar"></a>
   <a href="https://mcptry.com/servers/com.marioradar/mario-radar"><img src="https://mcptry.com/badge/com.marioradar/mario-radar" alt="mcptry: live status and score of the Mario Radar MCP server"></a>
+  <a href="https://glama.ai/mcp/connectors/com.marioradar/mario-radar"><img src="https://glama.ai/mcp/connectors/com.marioradar/mario-radar/badges/score.svg" alt="Glama: the Mario Radar MCP connector is rated A" height="20"></a>
   <a href="https://developer.mozilla.org/en-US/observatory/analyze?host=marioradar.com"><img src="https://img.shields.io/mozilla-observatory/grade/marioradar.com?label=Mozilla%20Observatory" alt="Mozilla Observatory: live security grade of marioradar.com"></a>
   <a href="https://isitagentready.com"><img src="https://img.shields.io/badge/Cloudflare%20Agent%20Readiness-level%204%20of%205-brightgreen" alt="Cloudflare Agent Readiness of marioradar.com: level 4 of 5, measured on December 14, 2026"></a>
 </p>
 
+<p align="center">
+  <a href="https://github.com/SimplibotAI/mario-plugin/stargazers"><img src="https://img.shields.io/github/stars/SimplibotAI/mario-plugin?style=social" alt="GitHub stars of mario-plugin"></a>
+  <img src="https://img.shields.io/badge/works%20with-Claude%20Code%20%C2%B7%20OpenCode%20%C2%B7%20Antigravity%20%C2%B7%20Copilot%20CLI-555" alt="Works with Claude Code, OpenCode, Antigravity and GitHub Copilot CLI">
+</p>
+
+https://github.com/user-attachments/assets/5525881c-26fd-4822-8318-b3c92cd58e15
+
+<p align="center">See Mario Radar in 47 seconds, with sound.</p>
+
+<details>
+<summary>Video transcript</summary>
+
+> Today, thanks to AI, millions of apps are launching all over the world, and their security often comes down to a
+> single prompt. Meanwhile, AI keeps getting better at hacking software: nothing is unbreakable anymore.
+> One project means more than a hundred different dependencies, and if just one of them has a flaw, everything falls.
+> What matters most isn't having the perfect product, it's being fast, and closing the breach the moment it's reported.
+> With Mario Radar, you give your agent one single link: your project is added, and all its dependencies are monitored.
+> The moment a flaw appears, your agent is alerted, and can fix it in minutes.
+
+</details>
+
 ---
 
-## What Mario is
+## What Mario Radar is
 
-Mario is a **security radar built for agents**. When a tool or an online service your app depends on has a
-vulnerability or gets breached (a payment service, a database, a host, an npm package...), Mario warns you, or the agent
+**Mario Radar** is a **security radar built for agents**, made by [Simplibot](https://simplibot.fr). It sends breach and
+vulnerability alerts for the services and packages your project depends on, with what to do. When a tool or an online service your app depends on has a
+vulnerability or gets breached (a payment service, a database, a host, an npm package...), it warns you, or the agent
 you code with, and says what to do: the key to rotate, the version to install.
 
 It starts **from your code**, not from a checklist you fill in by hand. One line connects a project.
 
-| Without Mario | With Mario |
+| Without Mario Radar | With Mario Radar |
 |---|---|
 | You hear about the breach by chance, often too late | You are warned as soon as serious sources confirm it |
-| You search whether your project is affected | Mario already knows which of your projects use the tool, and where |
+| You search whether your project is affected | It already knows which of your projects use the tool, and where |
 | You decode a technical security advisory | A clear alert: what happened, how serious it is, what to do |
-| You follow release notes, status pages and advisories | Mario reads them; your agent acts |
+| You follow release notes, status pages and advisories | The radar reads them; your agent acts |
 | You fix it by hand | Your agent revokes the key, updates, redeploys |
 
 ## How it works
@@ -63,9 +86,20 @@ It starts **from your code**, not from a checklist you fill in by hand. One line
 **Free beta**: 2 projects, 100 tools per project, email alerts for serious issues, API and skill. No credit card.
 [Start free](https://marioradar.com/start).
 
+## Mario Radar and package scanners
+
+| | Package scanners (Dependabot, Snyk) | Mario Radar |
+|---|---|---|
+| A package in your lock file has a known flaw | Yes | Yes |
+| A service you call (payment, database, host, email API) is breached | No | Yes, from status pages, vendor advisories and breach news |
+| What it tells you | The version to install | The version to install and the key to rotate |
+| Who applies the fix | You, through a pull request | Your agent, when you ask |
+
+Mario Radar works alongside a package scanner, not instead of it.
+
 ## The plugin
 
-This repository is the Mario plugin. It keeps Mario present while you code: a new dependency or a new version is
+This repository is the Mario Radar plugin, open source under the MIT licence. It keeps Mario present while you code: a new dependency or a new version is
 watched without you thinking of it.
 
 ### What it does
@@ -171,6 +205,48 @@ To fix an alert, ask: **"Handle my Mario alerts"**. Your agent does not start fi
 - **Cost**: about 130 tokens more per session (a token is a piece of a word, the unit models are billed in), and up to 250
   more on the first session of a day with alerts. In a project that does not use Mario, your agent only reads the short
   description of the plugin's skill; nothing else runs.
+
+## FAQ
+
+### What is Mario Radar?
+
+A security radar built for agents: it warns you, or your coding agent, when a service, tool or package your project depends on has a vulnerability or a breach, and says what to do (the key to rotate, the version to install).
+
+### Who makes Mario Radar?
+
+[Simplibot](https://simplibot.fr), a software company based in Paris, France.
+
+### Which coding agents does it work with?
+
+Any agent can connect a project with one line: `Check my project: https://marioradar.com/start`. This plugin adds the automatic part (alerts at session start, new tools, sync before a deploy) for Claude Code, OpenCode 1 and 2, Antigravity and GitHub Copilot CLI.
+
+### Does it send my code or my secrets?
+
+No. It sends a list of tool names (packages, environment variable names, hosting, APIs). Never a value, never a key, never a line of code.
+
+### Is it free?
+
+Yes, during the beta: 2 projects, 100 tools per project, email alerts for serious issues, API and skill. No credit card. Prices: https://marioradar.com/pricing
+
+### How is it different from Dependabot or Snyk?
+
+They watch the packages in your lock files. Mario Radar also watches the services you call (payment, database, hosting, email APIs) by reading their status pages, security advisories and vendor blogs, knows which of your projects use each one, and tells your agent which key to rotate. It is made for agents. Use both.
+
+### Does it fix things on its own?
+
+No. Your agent fixes an alert only when you ask: "Handle my Mario alerts".
+
+### Does it work on Windows?
+
+It needs Python 3.9 or later. It is tested on macOS and Linux, not on Windows yet.
+
+### Is there an MCP server?
+
+Yes. The plugin starts it in Claude Code and GitHub Copilot CLI. Details: https://marioradar.com/docs#mcp-server
+
+### Is it open source?
+
+The plugin in this repository is open source (MIT). The alert service runs at https://marioradar.com.
 
 ## Remove it
 
