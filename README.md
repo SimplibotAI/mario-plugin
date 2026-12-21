@@ -13,7 +13,7 @@
   Built for agents: nothing to follow, nothing to maintain.</b>
 </p>
 
-<p align="center"><sub>Official release: December 14, 2026 · Last updated: December 14, 2026</sub></p>
+<p align="center"><sub>Official release: December 14, 2026 · Last updated: December 21, 2026</sub></p>
 
 <p align="center">
   <a href="https://marioradar.com">marioradar.com</a> ·
@@ -51,6 +51,57 @@ https://github.com/user-attachments/assets/5525881c-26fd-4822-8318-b3c92cd58e15
 
 </details>
 
+## Install
+
+**Claude Code**, inside a session:
+
+```
+/plugin marketplace add SimplibotAI/mario-plugin
+/plugin install mario@mario
+```
+
+<details>
+<summary><b>OpenCode, Antigravity, GitHub Copilot CLI</b></summary>
+
+**OpenCode 2**, in a terminal:
+
+```
+opencode plugin add 'github:SimplibotAI/mario-plugin#main::path:mario'
+```
+
+**OpenCode 1**: download this repository, then add the path of the file to your `opencode.json`:
+
+```json
+{ "plugin": ["file:///path/to/mario-plugin/mario/opencode/index.js"] }
+```
+
+**Antigravity**: download this repository, then in a terminal:
+
+```
+agy plugin install /path/to/mario-plugin/mario
+```
+
+**GitHub Copilot CLI**, in a terminal:
+
+```bash
+copilot plugin marketplace add SimplibotAI/mario-plugin
+copilot plugin install mario@mario
+```
+
+</details>
+
+**Any other agent**, in a terminal, in your project's folder. This adds the skill alone, without the plugin's automatic part:
+
+```bash
+npx skills add SimplibotAI/mario-plugin
+```
+
+Then ask your agent: **"Check my project with Mario"**. It lists the tools of your project, shows you the list, and asks for
+your OK before it sends anything. Until you do this, the plugin stays silent.
+
+You need Python 3.9 or later (already on most Macs and Linux machines; not tested on Windows yet), and a Mario account. The first time, your agent
+walks you through it.
+
 ---
 
 ## What Mario Radar is
@@ -86,7 +137,7 @@ It starts **from your code**, not from a checklist you fill in by hand. One line
 **Free beta**: 2 projects, 100 tools per project, email alerts for serious issues, API and skill. No credit card.
 [Start free](https://marioradar.com/start).
 
-## Mario Radar and package scanners
+## Why Mario Radar, next to a package scanner
 
 | | Package scanners (Dependabot, Snyk) | Mario Radar |
 |---|---|---|
@@ -139,48 +190,6 @@ Every script is plain Python 3.9 or later, with no package to install. The plugi
 scripts, never a script found in the folder you opened. Licence: MIT (`LICENSE`).
 
 It works with **Claude Code**, **OpenCode** (versions 1 and 2) and **Antigravity** (Google's coding tool, the `agy` command) and **GitHub Copilot CLI** (the `copilot` command).
-
-## Before you start
-
-You need Python 3.9 or later (already on most Macs and Linux machines; not tested on Windows yet), and a Mario account. The first time, your agent
-walks you through it.
-
-## Install
-
-**Claude Code**, inside a session:
-
-```
-/plugin marketplace add SimplibotAI/mario-plugin
-/plugin install mario@mario
-```
-
-**OpenCode 2**, in a terminal:
-
-```
-opencode plugin add 'github:SimplibotAI/mario-plugin#main::path:mario'
-```
-
-**OpenCode 1**: download this repository, then add the path of the file to your `opencode.json`:
-
-```json
-{ "plugin": ["file:///path/to/mario-plugin/mario/opencode/index.js"] }
-```
-
-**Antigravity**: download this repository, then in a terminal:
-
-```
-agy plugin install /path/to/mario-plugin/mario
-```
-
-**GitHub Copilot CLI**, in a terminal:
-
-```bash
-copilot plugin marketplace add SimplibotAI/mario-plugin
-copilot plugin install mario@mario
-```
-
-Then ask your agent: **"Check my project with Mario"**. It lists the tools of your project, shows you the list, and asks for
-your OK before it sends anything. Until you do this, the plugin stays silent.
 
 ## What happens next
 
@@ -247,6 +256,18 @@ Yes. The plugin starts it in Claude Code and GitHub Copilot CLI. Details: https:
 ### Is it open source?
 
 The plugin in this repository is open source (MIT). The alert service runs at https://marioradar.com.
+
+## Report a problem or share an idea
+
+Every message is read by Ilias, who builds Mario Radar, and answered by email. Two ways:
+
+- **Ask your agent**: "Send Mario a ticket about this problem, with nothing confidential". It shows you the text first,
+  then sends it with your Mario key.
+- **By hand**: open [Contact us](https://marioradar.com/dashboard#/contact) in your dashboard (left menu, under **Account
+  and plan**). Pick a problem, an opinion or an idea, write your message, add up to 5 files, then **Send to Mario**.
+
+No account yet? Write to contact@marioradar.com. Never send a key, a password or customer data: hide them on your
+screenshots. Details: https://marioradar.com/docs#contact-us
 
 ## Remove it
 

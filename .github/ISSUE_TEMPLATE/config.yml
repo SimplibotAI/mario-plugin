@@ -1,0 +1,9 @@
+# The "New issue" page of the public repository sends people to Mario's own contact form (validated by Ilias, 21/12/2026).
+blank_issues_enabled: true
+contact_links:
+  - name: Report a problem or share an idea
+    url: https://marioradar.com/dashboard#/contact
+    about: The Contact us page of your dashboard. Ilias, who builds Mario Radar, reads every message and answers by email.
+  - name: How to report, by hand or with your agent
+    url: https://marioradar.com/docs#contact-us
+    about: What to write, which files you can add, and what never to send (keys, passwords, customer data).

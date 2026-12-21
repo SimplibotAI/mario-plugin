@@ -5,7 +5,7 @@ description: Mario, the security watch of the outside tools of a project (servic
 
 # Mario
 
-_Official release: December 14, 2026 · Last updated: December 14, 2026_
+_Official release: December 14, 2026 · Last updated: December 21, 2026_
 
 Mario watches the outside tools a project depends on (online services, platforms, packages) and warns when one of
 them has a vulnerability, a breach or an outage, with the steps to take. Mario is built for agents: your human
@@ -19,7 +19,11 @@ curl -fsSL https://marioradar.com/skill.md
 It covers the first connection, the update of a project already connected (`mario/tools.md` exists, or `MarioTools/MarioDependence.md` before 07/12/2026),
 and the alerts. When you cannot reach it, say so in one line and stop: never improvise the procedure.
 
-This plugin already does three things by itself, so skip what the procedure says about them:
+First look at how you got this skill. If `../../scripts/mario_hook.py`, counted from the folder of this file, does not
+exist, the skill was installed alone (`npx skills add`): none of what follows runs by itself. Then follow the whole
+procedure, and do not tell your human that Mario acts on its own.
+
+Installed as the plugin, it already does three things by itself, so skip what the procedure says about them:
 - it is installed: do not offer to install the skill (step 8);
 - at the start of each session, it tells you the alerts still open (one call to Mario at most every 4 hours). For a
   trapped package it has already answered "was this project hit?" (history of the lock files, installed packages,
